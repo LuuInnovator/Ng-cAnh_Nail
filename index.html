@@ -1,0 +1,562 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
+  <title>NgocAnh Le Nail Studio</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=Cormorant+Garamond:wght@600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="css/base.css" />
+  <link rel="stylesheet" href="css/customer.css" />
+  <link rel="stylesheet" href="css/admin.css" />
+</head>
+<body>
+  <div id="app" class="container">
+    <section id="customerView">
+      <header class="brand-header">
+        <div class="brand-mark" id="custMonogram">LNA</div>
+        <h1 class="brand-title" id="custShopName">NgocAnh Le Nail Studio</h1>
+        <p class="brand-sub">Đặt lịch giữ chỗ</p>
+        <p class="brand-warranty" id="custWarrantyText">Bảo hành móng 7 ngày</p>
+      </header>
+
+      <div class="card" id="bookingFormCard">
+        <h2 class="card-title">Thông tin giữ chỗ</h2>
+
+        <form id="bookingForm" novalidate>
+          <div class="field-row">
+            <div class="field">
+              <label class="field-label" for="custName">Họ tên <span class="req">*</span></label>
+              <input type="text" id="custName" placeholder="Tên:...." autocomplete="name" required />
+            </div>
+            <div class="field">
+              <label class="field-label" for="custPhone">SĐT / Zalo <span class="req">*</span></label>
+              <input type="tel" id="custPhone" placeholder="09xx xxx xxx" autocomplete="tel" required />
+            </div>
+          </div>
+
+          <div class="field">
+            <label class="field-label" for="custDate">Ngày hẹn <span class="req">*</span></label>
+            <div class="chip-row">
+              <button type="button" class="chip-btn" data-quick-date="0">Hôm nay</button>
+              <button type="button" class="chip-btn" data-quick-date="1">Ngày mai</button>
+              <button type="button" class="chip-btn" data-quick-date="2">Ngày kia</button>
+            </div>
+            <input type="date" id="custDate" required />
+          </div>
+
+          <div class="field">
+            <label class="field-label">Khung giờ <span class="req">*</span></label>
+            <div class="slots-grid" id="timeSlotsGrid"></div>
+            <input type="time" id="custCustomTime" class="custom-time" aria-label="Giờ khác" />
+          </div>
+
+          <div class="field">
+            <label class="field-label" for="custImages">Ảnh mẫu (tối đa 4 — có thể gửi sau)</label>
+            <div class="upload-zone" id="uploadZone">
+              <input type="file" id="custImages" accept="image/*" multiple />
+              <svg class="upload-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"></path>
+                <circle cx="12" cy="13" r="4"></circle>
+              </svg>
+              <span class="upload-title">Chọn ảnh mẫu</span>
+              <span class="upload-hint">JPG, PNG, WEBP • Chưa có mẫu vẫn đặt cọc giữ chỗ được</span>
+            </div>
+            <div class="thumb-grid" id="custThumbGrid"></div>
+            <label class="send-later-check">
+              <input type="checkbox" id="custSendLater" />
+              <span>Chưa chốt mẫu — mình gửi sau qua Zalo</span>
+            </label>
+          </div>
+
+          <div class="field">
+            <label class="field-label" for="custNote">Ghi chú</label>
+            <textarea id="custNote" placeholder="Yêu cầu về mẫu, tình trạng móng..."></textarea>
+          </div>
+
+          <button type="submit" class="btn btn-primary btn-block btn-lg">Đặt lịch giữ chỗ</button>
+        </form>
+      </div>
+
+      <div class="card hidden" id="bookingConfirmCard">
+        <div class="confirm-badge">Đã ghi nhận</div>
+        <h2 class="card-title">Đặt lịch thành công</h2>
+        <div class="muted">Mã giữ chỗ</div>
+        <div class="confirm-code" id="confirmCode">NA-0000-01</div>
+
+        <ul class="summary-list" id="confirmSummary"></ul>
+        <div class="thumb-grid" id="confirmThumbs"></div>
+
+        <div class="action-stack">
+          <button type="button" class="btn btn-primary btn-block btn-lg" id="btnCopyCustomerZalo">Copy tin nhắn Zalo</button>
+          <div class="action-row-2 hidden" id="confirmContactRow">
+            <a class="btn btn-zalo" id="btnOpenShopZalo" href="#" target="_blank" rel="noopener">Mở Zalo</a>
+            <a class="btn btn-outline" id="btnCallShop" href="#">Gọi điện</a>
+          </div>
+          <button type="button" class="btn btn-soft btn-block" id="btnNewBooking">Đặt lịch khác</button>
+        </div>
+      </div>
+
+      <footer class="site-footer">
+        <div class="footer-links" id="footerLinks"></div>
+        <div id="footerAddress" class="muted hidden"></div>
+        <button type="button" class="admin-lock-btn" id="btnOpenAdminModal">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+            <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+          </svg>
+          Quản lý
+        </button>
+      </footer>
+    </section>
+
+    <section id="adminView" class="hidden">
+      <div class="admin-topbar">
+        <h2 class="admin-brand-title" id="adminShopTitle">NgocAnh Le Nail Studio</h2>
+        <div class="topbar-actions">
+          <button type="button" class="btn btn-soft btn-sm" id="btnBackToCustomer">Trang khách</button>
+          <button type="button" class="btn btn-outline btn-sm" id="btnLockAdmin">Khóa</button>
+        </div>
+      </div>
+
+      <nav class="admin-nav">
+        <button type="button" class="tab-btn active" data-tab="orders">Đơn giữ chỗ</button>
+        <button type="button" class="tab-btn" data-tab="pricing">Tính giá</button>
+        <button type="button" class="tab-btn" data-tab="settings">Cài đặt</button>
+      </nav>
+
+      <div id="tabOrders">
+        <div class="stats-grid" id="statsGrid"></div>
+
+        <div class="filter-bar">
+          <div class="filter-chips" id="statusFilterChips">
+            <button type="button" class="chip-btn active" data-filter="all">Tất cả</button>
+            <button type="button" class="chip-btn" data-filter="waiting">Chờ báo giá</button>
+            <button type="button" class="chip-btn" data-filter="deposited">Đã cọc</button>
+            <button type="button" class="chip-btn" data-filter="quoted">Đã báo giá</button>
+            <button type="button" class="chip-btn" data-filter="confirmed">Đã chốt</button>
+            <button type="button" class="chip-btn" data-filter="done">Hoàn thành</button>
+            <button type="button" class="chip-btn" data-filter="cancelled">Đã hủy</button>
+          </div>
+          <div class="order-toolbar">
+            <input type="text" class="search-box" id="orderSearch" placeholder="Tìm tên, SĐT, mã..." />
+            <button type="button" class="btn btn-primary btn-sm" id="btnQuickNewOrder">+ Tạo đơn</button>
+          </div>
+        </div>
+
+        <div class="orders-list" id="ordersList"></div>
+      </div>
+
+      <div id="tabPricing" class="hidden">
+        <div class="pricing-layout">
+          <div class="card pricing-main-card">
+            <div class="section-head">
+              <h3 class="card-title">Tính giá</h3>
+              <button type="button" class="btn btn-soft btn-sm" id="btnResetQuote">Làm mới</button>
+            </div>
+
+            <div class="field">
+              <label class="field-label" for="quoteOrderSelect">Đơn hàng</label>
+              <select id="quoteOrderSelect"></select>
+            </div>
+
+            <div id="quoteCustomerMeta" class="hidden"></div>
+
+            <div class="preset-panel">
+              <div class="preset-head">
+                <span class="preset-title">Dịch vụ mẫu</span>
+                <div class="chip-row chip-row-tight" id="presetGroupTabs">
+                  <button type="button" class="chip-btn chip-xs active" data-pgroup="all">Tất cả</button>
+                  <button type="button" class="chip-btn chip-xs" data-pgroup="Cơ Bản">Cơ Bản</button>
+                  <button type="button" class="chip-btn chip-xs" data-pgroup="Móng Úp / Đắp Gel">Móng Úp / Đắp Gel</button>
+                  <button type="button" class="chip-btn chip-xs" data-pgroup="Design Lẻ">Design Lẻ</button>
+                </div>
+              </div>
+              <div class="chip-row chip-row-tight" id="quickPresetButtons"></div>
+            </div>
+
+            <div class="section-head section-head-sm">
+              <span class="sub-heading">Hạng mục</span>
+              <button type="button" class="btn btn-soft btn-sm" id="btnAddRow">+ Thêm dòng</button>
+            </div>
+            <div class="quote-items" id="quoteItemsContainer"></div>
+
+            <div class="card-soft adjust-card">
+              <div class="field-row">
+                <div class="field field-compact">
+                  <label class="field-label" for="quoteLumpSum">Trọn gói</label>
+                  <input type="text" inputmode="numeric" id="quoteLumpSum" placeholder="0" />
+                </div>
+                <div class="field field-compact">
+                  <label class="field-label" for="quoteSurcharge">Phụ thu</label>
+                  <input type="text" inputmode="numeric" id="quoteSurcharge" placeholder="0" />
+                </div>
+              </div>
+
+              <div class="field-row">
+                <div class="field field-compact">
+                  <label class="field-label" for="quoteDiscount">Giảm giá</label>
+                  <div class="inline-pair">
+                    <input type="text" inputmode="numeric" id="quoteDiscount" placeholder="0" />
+                    <select id="quoteDiscountType" aria-label="Loại giảm giá">
+                      <option value="vnd">đ</option>
+                      <option value="pct">%</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="field field-compact">
+                  <label class="field-label" for="quoteDeposit">Tiền cọc</label>
+                  <input type="text" inputmode="numeric" id="quoteDeposit" placeholder="0" />
+                  <div class="chip-row chip-row-tight dep-chips">
+                    <button type="button" class="chip-btn chip-xs" data-quick-dep="0">0đ</button>
+                    <button type="button" class="chip-btn chip-xs" data-quick-dep="50000">50k</button>
+                    <button type="button" class="chip-btn chip-xs" data-quick-dep="100000">100k</button>
+                    <button type="button" class="chip-btn chip-xs" data-quick-dep="pct30">30%</button>
+                    <button type="button" class="chip-btn chip-xs" data-quick-dep="pct50">50%</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="field field-compact field-last">
+                <label class="field-label" for="quoteNote">Ghi chú</label>
+                <input type="text" id="quoteNote" placeholder="Ghi chú gửi kèm báo giá..." />
+              </div>
+            </div>
+
+            <div class="totals-box">
+              <div class="total-line">
+                <span>Tạm tính</span>
+                <strong id="sumItems">0đ</strong>
+              </div>
+              <div class="total-line hidden" id="rowLumpSum">
+                <span>Trọn gói</span>
+                <strong id="sumLump">0đ</strong>
+              </div>
+              <div class="total-line hidden" id="rowSurcharge">
+                <span>Phụ thu</span>
+                <strong id="sumSurcharge">0đ</strong>
+              </div>
+              <div class="total-line hidden" id="rowDiscount">
+                <span>Giảm giá</span>
+                <strong id="sumDiscount" class="txt-danger">-0đ</strong>
+              </div>
+              <div class="total-line grand">
+                <span>Tổng cộng</span>
+                <span id="sumTotal">0đ</span>
+              </div>
+              <div class="total-line">
+                <span>Tiền cọc</span>
+                <strong id="sumDeposit">0đ</strong>
+              </div>
+              <div class="total-line remain" id="rowRemain">
+                <span id="labelRemain">Còn lại</span>
+                <span id="sumRemain">0đ</span>
+              </div>
+            </div>
+
+            <div class="action-stack">
+              <button type="button" class="btn btn-primary btn-block btn-lg" id="btnSaveQuoteToOrder">Lưu báo giá</button>
+              <div class="action-row-2">
+                <button type="button" class="btn btn-zalo" id="btnCopyQuoteZalo">Copy Zalo</button>
+                <button type="button" class="btn btn-outline" id="btnOpenQrModal">QR BIDV</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="calc-sticky" id="calculatorCard">
+            <div class="card calc-card">
+              <div class="section-head section-head-sm">
+                <h3 class="card-title">Máy tính</h3>
+                <button type="button" class="btn-link hidden" id="btnClearCalcHist">Xóa lịch sử</button>
+              </div>
+
+              <div class="calc-screen">
+                <div class="calc-expr" id="calcExprDisplay">&nbsp;</div>
+                <div class="calc-result" id="calcResultDisplay">0</div>
+                <div class="calc-preview" id="calcPreviewDisplay">&nbsp;</div>
+              </div>
+
+              <div class="calc-shortcuts">
+                <button type="button" class="calc-shortcut-btn" data-calc-short="000">000</button>
+                <button type="button" class="calc-shortcut-btn" data-calc-short="+10000">+10k</button>
+                <button type="button" class="calc-shortcut-btn" data-calc-short="+20000">+20k</button>
+                <button type="button" class="calc-shortcut-btn" data-calc-short="+50000">+50k</button>
+                <button type="button" class="calc-shortcut-btn" data-calc-short="+100000">+100k</button>
+              </div>
+
+              <div class="calc-keys" id="calcKeys">
+                <button type="button" class="calc-key fn" data-key="AC">AC</button>
+                <button type="button" class="calc-key fn" data-key="BS">⌫</button>
+                <button type="button" class="calc-key op" data-key="%">%</button>
+                <button type="button" class="calc-key op" data-key="/">÷</button>
+
+                <button type="button" class="calc-key" data-key="7">7</button>
+                <button type="button" class="calc-key" data-key="8">8</button>
+                <button type="button" class="calc-key" data-key="9">9</button>
+                <button type="button" class="calc-key op" data-key="*">×</button>
+
+                <button type="button" class="calc-key" data-key="4">4</button>
+                <button type="button" class="calc-key" data-key="5">5</button>
+                <button type="button" class="calc-key" data-key="6">6</button>
+                <button type="button" class="calc-key op" data-key="-">−</button>
+
+                <button type="button" class="calc-key" data-key="1">1</button>
+                <button type="button" class="calc-key" data-key="2">2</button>
+                <button type="button" class="calc-key" data-key="3">3</button>
+                <button type="button" class="calc-key op" data-key="+">+</button>
+
+                <button type="button" class="calc-key" data-key="0">0</button>
+                <button type="button" class="calc-key" data-key=".">,</button>
+                <button type="button" class="calc-key eq key-span-2" data-key="=">=</button>
+              </div>
+
+              <div class="calc-push-wrap">
+                <span class="muted push-label">Đưa vào</span>
+                <div class="calc-push-grid">
+                  <button type="button" class="btn btn-primary btn-sm" id="btnCalcAddRow">+ Thêm dòng</button>
+                  <button type="button" class="btn btn-soft btn-sm" id="btnCalcToLump">Trọn gói</button>
+                  <button type="button" class="btn btn-outline btn-sm" id="btnCalcToDeposit">Tiền cọc</button>
+                  <button type="button" class="btn btn-outline btn-sm" id="btnCalcToSurcharge">Phụ thu</button>
+                </div>
+              </div>
+
+              <div class="calc-history hidden" id="calcHistoryWrap">
+                <div class="calc-history-list" id="calcHistoryList"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div id="tabSettings" class="hidden">
+        <div class="card">
+          <h3 class="card-title">Thông tin tiệm</h3>
+          <form id="settingsForm">
+            <div class="field-row">
+              <div class="field">
+                <label class="field-label" for="setShopName">Tên tiệm</label>
+                <input type="text" id="setShopName" />
+              </div>
+              <div class="field">
+                <label class="field-label" for="setPhone">SĐT / Zalo</label>
+                <input type="tel" id="setPhone" />
+              </div>
+            </div>
+
+            <div class="field-row">
+              <div class="field">
+                <label class="field-label" for="setFbName">Facebook</label>
+                <input type="text" id="setFbName" />
+              </div>
+              <div class="field">
+                <label class="field-label" for="setFbUrl">Link Facebook</label>
+                <input type="url" id="setFbUrl" placeholder="https://facebook.com/..." />
+              </div>
+            </div>
+
+            <div class="field-row">
+              <div class="field">
+                <label class="field-label" for="setAddress">Địa chỉ</label>
+                <input type="text" id="setAddress" placeholder="Để trống nếu chưa hiện" />
+              </div>
+              <div class="field">
+                <label class="field-label" for="setWarranty">Bảo hành</label>
+                <input type="text" id="setWarranty" />
+              </div>
+            </div>
+
+            <div class="divider"></div>
+
+            <div class="field-row">
+              <div class="field">
+                <label class="field-label" for="setBankCode">Ngân hàng</label>
+                <input type="text" id="setBankCode" placeholder="BIDV" />
+              </div>
+              <div class="field">
+                <label class="field-label" for="setBankNo">Số tài khoản</label>
+                <input type="text" id="setBankNo" />
+              </div>
+            </div>
+
+            <div class="field-row">
+              <div class="field">
+                <label class="field-label" for="setBankOwner">Chủ tài khoản</label>
+                <input type="text" id="setBankOwner" />
+              </div>
+              <div class="field">
+                <label class="field-label" for="setPin">Mã PIN</label>
+                <input type="text" id="setPin" maxlength="10" />
+              </div>
+            </div>
+
+            <button type="submit" class="btn btn-primary">Lưu cài đặt</button>
+          </form>
+        </div>
+
+        <div class="card">
+          <h3 class="card-title">Dịch vụ mẫu</h3>
+          <form id="presetForm" class="preset-form">
+            <div class="field-row">
+              <div class="field field-compact">
+                <label class="field-label" for="presetGroup">Nhóm</label>
+                <select id="presetGroup">
+                  <option value="Cơ Bản">Cơ Bản</option>
+                  <option value="Móng Úp / Đắp Gel">Móng Úp / Đắp Gel</option>
+                  <option value="Design Lẻ">Design Lẻ</option>
+                </select>
+              </div>
+              <div class="field field-compact">
+                <label class="field-label" for="presetName">Tên dịch vụ</label>
+                <input type="text" id="presetName" placeholder="Sơn gel, vẽ nổi, đính đá..." />
+              </div>
+            </div>
+            <div class="preset-add-row">
+              <div class="field field-compact preset-price-field">
+                <label class="field-label" for="presetPrice">Đơn giá</label>
+                <input type="text" inputmode="numeric" id="presetPrice" placeholder="0" />
+              </div>
+              <button type="submit" class="btn btn-primary">+ Thêm</button>
+            </div>
+          </form>
+
+          <div id="presetListWrap"></div>
+        </div>
+
+        <div class="card">
+          <h3 class="card-title">Sao lưu</h3>
+          <div class="backup-actions">
+            <button type="button" class="btn btn-soft" id="btnExportData">Xuất JSON</button>
+            <label class="btn btn-outline file-btn">
+              Nhập JSON
+              <input type="file" id="importDataFile" accept=".json,application/json" hidden />
+            </label>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <div class="mobile-quote-bar" id="mobileQuoteBar">
+    <div>
+      <div class="muted bar-label" id="mobileBarLabel">Tổng cộng</div>
+      <strong id="mobileBarTotal" class="bar-total">0đ</strong>
+    </div>
+    <div class="bar-actions">
+      <button type="button" class="btn btn-soft btn-sm" id="btnJumpCalc">Máy tính</button>
+      <button type="button" class="btn btn-primary btn-sm" id="btnMobileSaveQuote">Lưu</button>
+    </div>
+  </div>
+
+  <div class="modal-backdrop" id="pinModal">
+    <div class="modal-card">
+      <h3 class="card-title">Nhập mã PIN</h3>
+      <form id="pinForm">
+        <div class="field">
+          <input type="password" inputmode="numeric" id="pinInput" placeholder="••••" autocomplete="off" />
+          <div id="pinError" class="field-error"></div>
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-outline" id="btnClosePinModal">Hủy</button>
+          <button type="submit" class="btn btn-primary">Mở</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div class="modal-backdrop" id="newOrderModal">
+    <div class="modal-card">
+      <h3 class="card-title">Tạo đơn mới</h3>
+      <form id="newOrderForm">
+        <div class="field-row">
+          <div class="field">
+            <label class="field-label" for="noName">Tên khách <span class="req">*</span></label>
+            <input type="text" id="noName" required />
+          </div>
+          <div class="field">
+            <label class="field-label" for="noPhone">SĐT / Zalo</label>
+            <input type="tel" id="noPhone" />
+          </div>
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label class="field-label" for="noDate">Ngày hẹn</label>
+            <input type="date" id="noDate" />
+          </div>
+          <div class="field">
+            <label class="field-label" for="noTime">Giờ hẹn</label>
+            <input type="time" id="noTime" value="14:00" />
+          </div>
+        </div>
+        <div class="field">
+          <label class="field-label" for="noDeposit">Tiền cọc trước (nếu có)</label>
+          <input type="text" inputmode="numeric" id="noDeposit" placeholder="0" />
+        </div>
+        <div class="field">
+          <label class="field-label" for="noNote">Ghi chú</label>
+          <textarea id="noNote" placeholder="Ví dụ: Cọc trước 100k, mẫu gửi sau..."></textarea>
+        </div>
+        <div class="field">
+          <label class="field-label" for="noImages">Ảnh mẫu (có thể để trống, up sau)</label>
+          <input type="file" id="noImages" accept="image/*" multiple />
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-outline" id="btnCloseNewOrder">Đóng</button>
+          <button type="submit" class="btn btn-primary">Tạo đơn</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div class="modal-backdrop" id="qrModal">
+    <div class="modal-card">
+      <div class="section-head section-head-sm">
+        <h3 class="card-title">Mã QR BIDV</h3>
+        <button type="button" class="btn btn-outline btn-sm" id="btnCloseQrModal">Đóng</button>
+      </div>
+      <div class="field">
+        <div class="chip-row chip-row-tight" id="qrModeChips">
+          <button type="button" class="chip-btn chip-xs active" data-qrmode="total">Tổng cộng</button>
+          <button type="button" class="chip-btn chip-xs" data-qrmode="deposit">Tiền cọc</button>
+          <button type="button" class="chip-btn chip-xs" data-qrmode="remain">Còn lại</button>
+          <button type="button" class="chip-btn chip-xs" data-qrmode="open">Tự nhập</button>
+        </div>
+      </div>
+      <div class="field">
+        <label class="field-label" for="qrAddInfo">Nội dung chuyển khoản</label>
+        <input type="text" id="qrAddInfo" maxlength="40" />
+      </div>
+      <div class="qr-preview-wrap">
+        <div id="qrBankMeta" class="qr-bank-meta"></div>
+        <img id="qrImage" alt="Mã QR BIDV" />
+        <div id="qrFallbackMsg" class="muted hidden">Không tải được QR</div>
+        <div id="qrAmountText" class="qr-amount"></div>
+      </div>
+      <div class="action-row-2 qr-actions">
+        <button type="button" class="btn btn-soft" id="btnCopyBankInfo">Copy STK</button>
+        <a class="btn btn-primary" id="btnOpenQrImg" href="#" target="_blank" rel="noopener">Mở ảnh</a>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-backdrop" id="lightboxModal">
+    <div class="modal-card wide">
+      <div class="section-head section-head-sm">
+        <span class="sub-heading">Ảnh mẫu</span>
+        <button type="button" class="btn btn-outline btn-sm" id="btnCloseLightbox">Đóng</button>
+      </div>
+      <img id="lightboxImg" class="lightbox-img" alt="Ảnh mẫu phóng to" />
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script src="js/config.js"></script>
+  <script src="js/storage.js"></script>
+  <script src="js/calculator.js"></script>
+  <script src="js/customer.js"></script>
+  <script src="js/pricing.js"></script>
+  <script src="js/admin.js"></script>
+  <script src="js/main.js"></script>
+</body>
+</html>

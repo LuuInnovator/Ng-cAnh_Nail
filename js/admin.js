@@ -1,0 +1,518 @@
+App.admin = {
+  showView(tab = 'orders') {
+    App.state.isAdminUnlocked = true;
+    document.getElementById('customerView').classList.add('hidden');
+    document.getElementById('adminView').classList.remove('hidden');
+    document.getElementById('app').classList.add('admin-wide');
+    this.switchTab(tab);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  },
+
+  hideView() {
+    document.getElementById('adminView').classList.add('hidden');
+    document.getElementById('customerView').classList.remove('hidden');
+    document.getElementById('app').classList.remove('admin-wide');
+    document.getElementById('mobileQuoteBar').classList.remove('visible');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  },
+
+  switchTab(tab) {
+    App.state.activeAdminTab = tab;
+    document.querySelectorAll('.tab-btn').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.tab === tab);
+    });
+    document.getElementById('tabOrders').classList.toggle('hidden', tab !== 'orders');
+    document.getElementById('tabPricing').classList.toggle('hidden', tab !== 'pricing');
+    document.getElementById('tabSettings').classList.toggle('hidden', tab !== 'settings');
+    document.getElementById('mobileQuoteBar').classList.toggle('visible', tab === 'pricing');
+
+    if (tab === 'orders') this.renderOrders();
+    if (tab === 'pricing') {
+      App.pricing.populateOrderSelect();
+      App.pricing.renderQuickPresets();
+      App.pricing.renderItems();
+      App.pricing.updateTotals();
+      App.calculator.render();
+    }
+    if (tab === 'settings') {
+      this.fillSettingsForm();
+      this.renderPresetsTable();
+    }
+  },
+
+  renderOrders() {
+    const bookings = Array.isArray(App.state.bookings) ? App.state.bookings : [];
+    const totalOrders = bookings.filter((b) => b.status !== 'cancelled').length;
+    const waitingCount = bookings.filter((b) => b.status === 'waiting').length;
+    const depositedCount = bookings.filter((b) => b.status === 'deposited').length;
+    const confirmedCount = bookings.filter((b) => b.status === 'confirmed' || b.status === 'done').length;
+    const revenue = bookings
+      .filter((b) => b.status === 'confirmed' || b.status === 'done')
+      .reduce((sum, b) => sum + (b.quote && Number(b.quote.total) ? Number(b.quote.total) : 0), 0);
+    const depositHold = bookings
+      .filter((b) => b.status === 'deposited')
+      .reduce((sum, b) => sum + (b.quote && Number(b.quote.deposit) ? Number(b.quote.deposit) : 0), 0);
+
+    document.getElementById('statsGrid').innerHTML = `
+      <div class="stat-card">
+        <div class="stat-label">Tổng đơn</div>
+        <div class="stat-val">${totalOrders}</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Chờ báo giá</div>
+        <div class="stat-val">${waitingCount}</div>
+        ${depositedCount > 0 ? `<div class="stat-sub">+ ${depositedCount} đã cọc chờ mẫu</div>` : ''}
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Đã chốt</div>
+        <div class="stat-val">${confirmedCount}</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Doanh thu</div>
+        <div class="stat-val money">${App.utils.formatVND(revenue)}</div>
+        ${depositHold > 0 ? `<div class="stat-sub">Cọc chờ mẫu: ${App.utils.formatVND(depositHold)}</div>` : ''}
+      </div>
+    `;
+
+    const q = (document.getElementById('orderSearch').value || '').trim().toLowerCase();
+    const filtered = bookings.filter((b) => {
+      if (App.state.currentStatusFilter !== 'all' && b.status !== App.state.currentStatusFilter) return false;
+      if (!q) return true;
+      return [b.code, b.name, b.phone, b.note].some((v) => String(v || '').toLowerCase().indexOf(q) !== -1);
+    });
+
+    const list = document.getElementById('ordersList');
+    if (!filtered.length) {
+      list.innerHTML = '<div class="card empty-state">Chưa có đơn hàng</div>';
+      return;
+    }
+
+    list.innerHTML = filtered.map((b) => {
+      const st = App.STATUS_MAP[b.status] || App.STATUS_MAP.waiting;
+      const phoneClean = App.utils.cleanPhoneForLink(b.phone);
+      const quote = b.quote || null;
+      const qTotal = quote ? Number(quote.total) || 0 : 0;
+      const qDeposit = quote ? Number(quote.deposit) || 0 : 0;
+      const hasQuote = qTotal > 0;
+      const hasDepositOnly = qTotal === 0 && qDeposit > 0;
+      const imgs = Array.isArray(b.images) ? b.images : [];
+      const updatedTxt = b.sampleUpdatedAt ? App.utils.formatShortDateTime(b.sampleUpdatedAt) : '';
+      const changeCount = Number(b.sampleChangeCount) || 0;
+      const quoteBtnLabel = hasQuote ? 'Sửa giá' : (hasDepositOnly ? 'Tính giá mẫu' : 'Tính giá');
+
+      let priceStripHtml = '';
+      if (hasDepositOnly) {
+        priceStripHtml = `
+          <div class="order-price-strip">
+            <span>Đã cọc trước: <strong>${App.utils.formatVND(qDeposit)}</strong></span>
+            <span class="txt-warn">Chờ gửi mẫu để tính tổng</span>
+          </div>
+        `;
+      } else if (hasQuote) {
+        const isOverpaid = qDeposit > qTotal;
+        priceStripHtml = `
+          <div class="order-price-strip">
+            <span>Tổng: <strong>${App.utils.formatVND(qTotal)}</strong></span>
+            <span>Cọc: <strong>${App.utils.formatVND(qDeposit)}</strong></span>
+            ${isOverpaid
+              ? `<span class="txt-warn">Dư cọc: <strong>${App.utils.formatVND(qDeposit - qTotal)}</strong></span>`
+              : `<span>Còn lại: <strong>${App.utils.formatVND(Math.max(0, qTotal - qDeposit))}</strong></span>`
+            }
+          </div>
+        `;
+      }
+
+      return `
+        <div class="order-card">
+          <div class="order-head">
+            <div class="order-head-info">
+              <span class="order-id">${App.utils.escapeHtml(b.code)}</span>
+              <div class="order-name">${App.utils.escapeHtml(b.name)}</div>
+              <div class="order-meta">${App.utils.escapeHtml(b.time)} • ${App.utils.escapeHtml(App.utils.formatDateVN(b.date))}${b.phone ? ` • ${App.utils.escapeHtml(b.phone)}` : ''}</div>
+            </div>
+            <select class="status-select-pill ${st.cls}" data-action="status" data-id="${App.utils.escapeHtml(b.id)}" aria-label="Trạng thái đơn">
+              ${Object.entries(App.STATUS_MAP).map(([k, v]) => `<option value="${k}" ${b.status === k ? 'selected' : ''}>${v.label}</option>`).join('')}
+            </select>
+          </div>
+
+          ${b.note ? `<div class="order-note-box">${App.utils.escapeHtml(b.note)}</div>` : ''}
+
+          <div class="order-sample-block">
+            <div class="order-thumbs">
+              ${imgs.length
+                ? imgs.map((src, i) => `
+                  <div class="sample-thumb-wrap">
+                    <img src="${src}" alt="Mẫu ${i + 1}" data-zoom-src="${src}" />
+                    <button type="button" class="sample-thumb-rm" data-action="remove-img" data-id="${App.utils.escapeHtml(b.id)}" data-img-idx="${i}" aria-label="Xóa ảnh">×</button>
+                  </div>
+                `).join('')
+                : '<span class="sample-empty-tag">Chưa có mẫu — khách gửi sau</span>'
+              }
+            </div>
+            <div class="sample-meta-actions">
+              ${imgs.length < 4 ? `
+                <label class="btn btn-soft btn-xs file-btn">
+                  + Up ảnh
+                  <input type="file" accept="image/*" multiple hidden data-img-upload-mode="add" data-id="${App.utils.escapeHtml(b.id)}" />
+                </label>
+              ` : ''}
+              ${imgs.length > 0 ? `
+                <label class="btn btn-outline btn-xs file-btn">
+                  Đổi mẫu
+                  <input type="file" accept="image/*" multiple hidden data-img-upload-mode="replace" data-id="${App.utils.escapeHtml(b.id)}" />
+                </label>
+              ` : ''}
+              ${updatedTxt ? `<span class="sample-updated-note">Cập nhật ${App.utils.escapeHtml(updatedTxt)}${changeCount > 0 ? ` • Đổi ${changeCount} lần` : ''}</span>` : ''}
+            </div>
+          </div>
+
+          ${priceStripHtml}
+
+          <div class="order-actions">
+            <button type="button" class="btn btn-primary btn-sm" data-action="quote" data-id="${App.utils.escapeHtml(b.id)}">${quoteBtnLabel}</button>
+            ${hasQuote || hasDepositOnly ? `<button type="button" class="btn btn-soft btn-sm" data-action="copy-quote" data-id="${App.utils.escapeHtml(b.id)}">${hasDepositOnly ? 'Copy cọc' : 'Copy giá'}</button>` : ''}
+            ${phoneClean ? `<a class="btn btn-zalo btn-sm" href="https://zalo.me/${App.utils.escapeHtml(phoneClean)}" target="_blank" rel="noopener">Zalo</a>` : ''}
+            ${phoneClean ? `<a class="btn btn-outline btn-sm" href="tel:${App.utils.escapeHtml(phoneClean)}">Gọi</a>` : ''}
+            <button type="button" class="btn btn-danger btn-sm" data-action="delete" data-id="${App.utils.escapeHtml(b.id)}">Xóa</button>
+          </div>
+        </div>
+      `;
+    }).join('');
+  },
+
+  fillSettingsForm() {
+    const s = App.state.settings || App.DEFAULT_SETTINGS;
+    document.getElementById('setShopName').value = s.shopName || '';
+    document.getElementById('setPhone').value = s.phone || '';
+    document.getElementById('setFbName').value = s.fbName || '';
+    document.getElementById('setFbUrl').value = s.fbUrl || '';
+    document.getElementById('setAddress').value = s.address || '';
+    document.getElementById('setWarranty').value = s.warranty || '';
+    document.getElementById('setBankCode').value = s.bankCode || 'BIDV';
+    document.getElementById('setBankNo').value = s.bankNo || '';
+    document.getElementById('setBankOwner').value = s.bankOwner || '';
+    document.getElementById('setPin').value = s.pin || '11012003';
+  },
+
+  renderPresetsTable() {
+    const wrap = document.getElementById('presetListWrap');
+    if (!App.state.presets.length) {
+      wrap.innerHTML = '<div class="muted">Chưa có dịch vụ mẫu</div>';
+      return;
+    }
+    wrap.innerHTML = `
+      <table class="preset-table">
+        <thead><tr><th>Nhóm</th><th>Tên dịch vụ</th><th>Đơn giá</th><th></th></tr></thead>
+        <tbody>
+          ${App.state.presets.map((p, idx) => `
+            <tr>
+              <td>${App.utils.escapeHtml(p.group)}</td>
+              <td><strong>${App.utils.escapeHtml(p.name)}</strong></td>
+              <td>${App.utils.formatVND(p.price)}</td>
+              <td><button type="button" class="btn btn-danger btn-sm" data-del-preset="${idx}">Xóa</button></td>
+            </tr>
+          `).join('')}
+        </tbody>
+      </table>
+    `;
+  },
+
+  openPinModal() {
+    if (App.state.isAdminUnlocked) {
+      this.showView('orders');
+      return;
+    }
+    const errEl = document.getElementById('pinError');
+    const inputEl = document.getElementById('pinInput');
+    const modalEl = document.getElementById('pinModal');
+    if (!modalEl) return;
+    if (errEl) errEl.textContent = '';
+    if (inputEl) inputEl.value = '';
+    modalEl.classList.add('open');
+    setTimeout(() => { if (inputEl) inputEl.focus(); }, 80);
+  },
+
+  bindEvents() {
+    document.getElementById('btnOpenAdminModal').addEventListener('click', () => this.openPinModal());
+
+    document.getElementById('btnClosePinModal').addEventListener('click', () => {
+      document.getElementById('pinModal').classList.remove('open');
+    });
+
+    document.getElementById('pinModal').addEventListener('click', (e) => {
+      if (e.target.id === 'pinModal') e.currentTarget.classList.remove('open');
+    });
+
+    document.getElementById('pinForm').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const inputPin = document.getElementById('pinInput').value.trim();
+      const expectedPin = String((App.state.settings && App.state.settings.pin) || '11012003');
+      if (inputPin === expectedPin) {
+        document.getElementById('pinModal').classList.remove('open');
+        this.showView('orders');
+      } else {
+        document.getElementById('pinError').textContent = 'Sai mã PIN — vui lòng thử lại';
+      }
+    });
+
+    document.getElementById('btnBackToCustomer').addEventListener('click', () => this.hideView());
+    document.getElementById('btnLockAdmin').addEventListener('click', () => {
+      App.state.isAdminUnlocked = false;
+      this.hideView();
+    });
+
+    document.querySelectorAll('.tab-btn').forEach((btn) => {
+      btn.addEventListener('click', () => this.switchTab(btn.dataset.tab));
+    });
+
+    document.getElementById('statusFilterChips').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-filter]');
+      if (!btn) return;
+      App.state.currentStatusFilter = btn.dataset.filter;
+      document.querySelectorAll('#statusFilterChips .chip-btn').forEach((c) => {
+        c.classList.toggle('active', c.dataset.filter === App.state.currentStatusFilter);
+      });
+      this.renderOrders();
+    });
+
+    document.getElementById('orderSearch').addEventListener('input', () => this.renderOrders());
+
+    document.getElementById('ordersList').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-action]');
+      if (!btn || btn.tagName === 'SELECT') return;
+      const action = btn.dataset.action;
+      const id = btn.dataset.id;
+      const idx = App.state.bookings.findIndex((b) => b.id === id);
+      if (idx === -1) return;
+
+      if (action === 'remove-img') {
+        e.stopPropagation();
+        if (App.storage.removeBookingImage(App.state.bookings[idx], Number(btn.dataset.imgIdx))) {
+          this.renderOrders();
+          if (App.state.quoteOrderId === id) App.pricing.renderCustomerMeta();
+        }
+      } else if (action === 'quote') {
+        App.state.quoteOrderId = id;
+        this.switchTab('pricing');
+        App.pricing.loadOrder(id);
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      } else if (action === 'copy-quote') {
+        const b = App.state.bookings[idx];
+        if (b.quote && (Number(b.quote.total) > 0 || Number(b.quote.deposit) > 0)) {
+          const isDepositOnly = Number(b.quote.total) === 0 && Number(b.quote.deposit) > 0;
+          App.utils.copyText(
+            App.pricing.buildZaloText(b, b.quote),
+            isDepositOnly ? 'Đã copy xác nhận cọc' : 'Đã copy báo giá'
+          );
+        }
+      } else if (action === 'delete') {
+        if (!confirm(`Xóa đơn của ${App.state.bookings[idx].name}?`)) return;
+        App.state.bookings.splice(idx, 1);
+        App.storage.saveJSON(App.KEYS.bookings, App.state.bookings);
+        if (App.state.quoteOrderId === id) App.state.quoteOrderId = '';
+        this.renderOrders();
+      }
+    });
+
+    document.getElementById('ordersList').addEventListener('change', async (e) => {
+      if (e.target.dataset.action === 'status') {
+        const b = App.state.bookings.find((x) => x.id === e.target.dataset.id);
+        if (!b) return;
+        b.status = e.target.value;
+        App.storage.saveJSON(App.KEYS.bookings, App.state.bookings);
+        this.renderOrders();
+        return;
+      }
+
+      const uploadMode = e.target.dataset.imgUploadMode;
+      if (!uploadMode) return;
+      const b = App.state.bookings.find((x) => x.id === e.target.dataset.id);
+      const snapshot = Array.prototype.slice.call(e.target.files || []);
+      try {
+        if (b && await App.storage.updateBookingImages(b, uploadMode, snapshot)) {
+          this.renderOrders();
+          if (App.state.quoteOrderId === b.id) App.pricing.renderCustomerMeta();
+        }
+      } finally {
+        e.target.value = '';
+      }
+    });
+
+    document.getElementById('btnQuickNewOrder').addEventListener('click', () => {
+      document.getElementById('noDate').value = App.utils.todayISO(0);
+      document.getElementById('newOrderModal').classList.add('open');
+    });
+
+    document.getElementById('btnCloseNewOrder').addEventListener('click', () => {
+      document.getElementById('newOrderModal').classList.remove('open');
+    });
+
+    document.getElementById('newOrderModal').addEventListener('click', (e) => {
+      if (e.target.id === 'newOrderModal') e.currentTarget.classList.remove('open');
+    });
+
+    const noDepositEl = document.getElementById('noDeposit');
+    if (noDepositEl) {
+      noDepositEl.addEventListener('input', (e) => {
+        const val = App.utils.parseMoney(e.target.value);
+        e.target.value = val ? App.utils.formatNum(val) : '';
+      });
+    }
+
+    document.getElementById('newOrderForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const name = document.getElementById('noName').value.trim();
+      if (!name) return;
+      const inputEl = document.getElementById('noImages');
+      const files = Array.prototype.slice.call((inputEl && inputEl.files) || [])
+        .filter((f) => App.utils.isImageFile(f))
+        .slice(0, 4);
+      const imgs = [];
+      for (const f of files) {
+        try { imgs.push(await App.storage.compressImage(f)); } catch (err) {}
+      }
+      const date = document.getElementById('noDate').value || App.utils.todayISO(0);
+      const deposit = App.utils.parseMoney((noDepositEl && noDepositEl.value) || '');
+      const initialQuote = deposit > 0
+        ? {
+            items: [],
+            itemsSum: 0,
+            lumpSum: 0,
+            surcharge: 0,
+            discountRaw: 0,
+            discountType: 'vnd',
+            discountVal: 0,
+            total: 0,
+            deposit,
+            remain: 0,
+            overpaid: 0,
+            isDepositOnly: true,
+            note: '',
+            updatedAt: new Date().toISOString()
+          }
+        : null;
+
+      const booking = {
+        id: 'bk_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+        code: App.utils.genBookingCode(date),
+        name,
+        phone: document.getElementById('noPhone').value.trim(),
+        date,
+        time: document.getElementById('noTime').value || '14:00',
+        note: document.getElementById('noNote').value.trim(),
+        images: imgs,
+        samplePending: imgs.length === 0,
+        status: deposit > 0 ? 'deposited' : 'waiting',
+        quote: initialQuote,
+        createdAt: new Date().toISOString()
+      };
+      App.state.bookings.unshift(booking);
+      if (App.storage.saveJSON(App.KEYS.bookings, App.state.bookings)) {
+        document.getElementById('newOrderForm').reset();
+        document.getElementById('newOrderModal').classList.remove('open');
+        App.state.quoteOrderId = booking.id;
+        this.switchTab('pricing');
+        App.pricing.loadOrder(booking.id);
+        if (deposit > 0) {
+          App.utils.showToast(`Đã tạo đơn cọc trước ${App.utils.formatVND(deposit)}`);
+        }
+      } else {
+        App.state.bookings.shift();
+      }
+    });
+
+    document.getElementById('settingsForm').addEventListener('submit', (e) => {
+      e.preventDefault();
+      App.state.settings = {
+        shopName: document.getElementById('setShopName').value.trim() || App.DEFAULT_SETTINGS.shopName,
+        phone: document.getElementById('setPhone').value.trim(),
+        fbName: document.getElementById('setFbName').value.trim(),
+        fbUrl: document.getElementById('setFbUrl').value.trim(),
+        address: document.getElementById('setAddress').value.trim(),
+        warranty: document.getElementById('setWarranty').value.trim(),
+        bankCode: document.getElementById('setBankCode').value.trim().toUpperCase() || 'BIDV',
+        bankNo: App.utils.digitsOnly(document.getElementById('setBankNo').value),
+        bankOwner: App.utils.stripAccents(document.getElementById('setBankOwner').value).toUpperCase(),
+        pin: document.getElementById('setPin').value.trim() || '11012003'
+      };
+      if (App.storage.saveJSON(App.KEYS.settings, App.state.settings)) {
+        App.customer.applyBranding();
+        App.utils.showToast('Đã lưu cài đặt');
+      }
+    });
+
+    document.getElementById('presetPrice').addEventListener('input', (e) => {
+      const val = App.utils.parseMoney(e.target.value);
+      e.target.value = val ? App.utils.formatNum(val) : '';
+    });
+
+    document.getElementById('presetForm').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const group = document.getElementById('presetGroup').value;
+      const name = document.getElementById('presetName').value.trim();
+      const price = App.utils.parseMoney(document.getElementById('presetPrice').value);
+      if (!name) return App.utils.showToast('Nhập tên dịch vụ');
+      App.state.presets.push({ group, name, price });
+      if (App.storage.saveJSON(App.KEYS.presets, App.state.presets)) {
+        document.getElementById('presetName').value = '';
+        document.getElementById('presetPrice').value = '';
+        this.renderPresetsTable();
+      }
+    });
+
+    document.getElementById('presetListWrap').addEventListener('click', (e) => {
+      const del = e.target.closest('[data-del-preset]');
+      if (!del) return;
+      App.state.presets.splice(Number(del.dataset.delPreset), 1);
+      App.storage.saveJSON(App.KEYS.presets, App.state.presets);
+      this.renderPresetsTable();
+    });
+
+    document.getElementById('btnExportData').addEventListener('click', () => {
+      const dump = {
+        settings: App.state.settings,
+        bookings: App.state.bookings,
+        presets: App.state.presets,
+        exportedAt: new Date().toISOString()
+      };
+      const url = URL.createObjectURL(new Blob([JSON.stringify(dump, null, 2)], { type: 'application/json' }));
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `nail-backup-${App.utils.todayISO(0)}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+    });
+
+    document.getElementById('importDataFile').addEventListener('change', (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        try {
+          const parsed = JSON.parse(String(reader.result));
+          if (parsed.settings && typeof parsed.settings === 'object') {
+            App.state.settings = Object.assign({}, App.DEFAULT_SETTINGS, parsed.settings);
+            App.storage.saveJSON(App.KEYS.settings, App.state.settings);
+          }
+          if (Array.isArray(parsed.bookings)) {
+            App.state.bookings = parsed.bookings;
+            App.storage.saveJSON(App.KEYS.bookings, App.state.bookings);
+          }
+          if (Array.isArray(parsed.presets)) {
+            App.state.presets = parsed.presets;
+            App.storage.saveJSON(App.KEYS.presets, App.state.presets);
+          }
+          App.customer.applyBranding();
+          this.fillSettingsForm();
+          this.renderPresetsTable();
+          this.renderOrders();
+          App.utils.showToast('Đã khôi phục dữ liệu');
+        } catch (err) {
+          App.utils.showToast('File không hợp lệ');
+        }
+      };
+      reader.readAsText(file);
+      e.target.value = '';
+    });
+  }
+};
