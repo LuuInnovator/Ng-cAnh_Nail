@@ -1,4 +1,6 @@
 App.admin = {
+  calendarDate: '',
+
   showView(tab = 'orders') {
     App.state.isAdminUnlocked = true;
     document.getElementById('customerView').classList.add('hidden');
@@ -13,6 +15,7 @@ App.admin = {
     document.getElementById('customerView').classList.remove('hidden');
     document.getElementById('app').classList.remove('admin-wide');
     document.getElementById('mobileQuoteBar').classList.remove('visible');
+    App.customer.renderTimeSlots();
     window.scrollTo({ top: 0, behavior: 'smooth' });
   },
 
@@ -22,11 +25,13 @@ App.admin = {
       btn.classList.toggle('active', btn.dataset.tab === tab);
     });
     document.getElementById('tabOrders').classList.toggle('hidden', tab !== 'orders');
+    document.getElementById('tabCalendar').classList.toggle('hidden', tab !== 'calendar');
     document.getElementById('tabPricing').classList.toggle('hidden', tab !== 'pricing');
     document.getElementById('tabSettings').classList.toggle('hidden', tab !== 'settings');
     document.getElementById('mobileQuoteBar').classList.toggle('visible', tab === 'pricing');
 
     if (tab === 'orders') this.renderOrders();
+    if (tab === 'calendar') this.renderCalendar();
     if (tab === 'pricing') {
       App.pricing.populateOrderSelect();
       App.pricing.renderQuickPresets();
@@ -38,6 +43,96 @@ App.admin = {
       this.fillSettingsForm();
       this.renderPresetsTable();
     }
+  },
+
+  shiftCalDate(days) {
+    const base = this.calendarDate || App.utils.todayISO(0);
+    const parts = base.split('-').map(Number);
+    const d = new Date(parts[0], (parts[1] || 1) - 1, parts[2] || 1);
+    d.setDate(d.getDate() + days);
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    this.calendarDate = `${y}-${m}-${day}`;
+    this.renderCalendar();
+  },
+
+  renderCalendar() {
+    if (!this.calendarDate) this.calendarDate = App.utils.todayISO(0);
+    const input = document.getElementById('calDateInput');
+    if (input) input.value = this.calendarDate;
+
+    const grid = document.getElementById('calGrid');
+    const stats = document.getElementById('calStats');
+    if (!grid) return;
+
+    const dayBookings = (App.state.bookings || []).filter(
+      (b) => b && b.date === this.calendarDate && b.status !== 'cancelled'
+    );
+
+    const byTime = {};
+    dayBookings.forEach((b) => {
+      const t = String(b.time || '').trim();
+      if (!byTime[t]) byTime[t] = [];
+      byTime[t].push(b);
+    });
+
+    const allSlots = App.TIME_SLOTS.slice();
+    Object.keys(byTime).forEach((t) => {
+      if (t && allSlots.indexOf(t) === -1) allSlots.push(t);
+    });
+    allSlots.sort();
+
+    const bookedSlotCount = App.TIME_SLOTS.filter((t) => byTime[t] && byTime[t].length).length;
+    const freeSlotCount = Math.max(0, App.TIME_SLOTS.length - bookedSlotCount);
+
+    if (stats) {
+      stats.innerHTML = `
+        <span class="cal-stat-pill booked">Đã đặt: <strong>${dayBookings.length}</strong> đơn</span>
+        <span class="cal-stat-pill free">Giờ trống: <strong>${freeSlotCount}</strong>/${App.TIME_SLOTS.length}</span>
+      `;
+    }
+
+    grid.innerHTML = allSlots.map((slot) => {
+      const items = byTime[slot] || [];
+      if (!items.length) {
+        return `
+          <div class="cal-row cal-row-free">
+            <div class="cal-time">${App.utils.escapeHtml(slot)}</div>
+            <div class="cal-body">
+              <span class="muted">Trống</span>
+              <button type="button" class="btn btn-soft btn-xs" data-cal-create="${App.utils.escapeHtml(slot)}">+ Tạo đơn</button>
+            </div>
+          </div>
+        `;
+      }
+
+      return `
+        <div class="cal-row cal-row-booked">
+          <div class="cal-time">${App.utils.escapeHtml(slot)}</div>
+          <div class="cal-body cal-events">
+            ${items.map((b) => {
+              const st = App.STATUS_MAP[b.status] || App.STATUS_MAP.waiting;
+              const q = b.quote || null;
+              const moneyTxt = q && Number(q.total) > 0
+                ? App.utils.formatVND(q.total)
+                : (q && Number(q.deposit) > 0 ? `Cọc ${App.utils.formatVND(q.deposit)}` : 'Chưa báo giá');
+              return `
+                <button type="button" class="cal-event ${st.cls}" data-cal-order="${App.utils.escapeHtml(b.id)}">
+                  <div class="cal-event-top">
+                    <strong>${App.utils.escapeHtml(b.name)}</strong>
+                    <span class="cal-event-status">${App.utils.escapeHtml(st.label)}</span>
+                  </div>
+                  <div class="cal-event-meta">
+                    ${App.utils.escapeHtml(b.code)}${b.phone ? ' • ' + App.utils.escapeHtml(b.phone) : ''} • ${App.utils.escapeHtml(moneyTxt)}
+                  </div>
+                </button>
+              `;
+            }).join('')}
+          </div>
+        </div>
+      `;
+    }).join('');
   },
 
   renderOrders() {
@@ -265,6 +360,35 @@ App.admin = {
       btn.addEventListener('click', () => this.switchTab(btn.dataset.tab));
     });
 
+    document.getElementById('calDateInput').addEventListener('change', (e) => {
+      this.calendarDate = e.target.value || App.utils.todayISO(0);
+      this.renderCalendar();
+    });
+    document.getElementById('btnCalPrev').addEventListener('click', () => this.shiftCalDate(-1));
+    document.getElementById('btnCalNext').addEventListener('click', () => this.shiftCalDate(1));
+    document.getElementById('btnCalToday').addEventListener('click', () => {
+      this.calendarDate = App.utils.todayISO(0);
+      this.renderCalendar();
+    });
+
+    document.getElementById('calGrid').addEventListener('click', (e) => {
+      const createBtn = e.target.closest('[data-cal-create]');
+      if (createBtn) {
+        document.getElementById('noDate').value = this.calendarDate || App.utils.todayISO(0);
+        document.getElementById('noTime').value = createBtn.dataset.calCreate;
+        document.getElementById('newOrderModal').classList.add('open');
+        return;
+      }
+      const orderBtn = e.target.closest('[data-cal-order]');
+      if (orderBtn) {
+        const id = orderBtn.dataset.calOrder;
+        App.state.quoteOrderId = id;
+        this.switchTab('pricing');
+        App.pricing.loadOrder(id);
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+    });
+
     document.getElementById('statusFilterChips').addEventListener('click', (e) => {
       const btn = e.target.closest('[data-filter]');
       if (!btn) return;
@@ -311,6 +435,7 @@ App.admin = {
         App.storage.saveJSON(App.KEYS.bookings, App.state.bookings);
         if (App.state.quoteOrderId === id) App.state.quoteOrderId = '';
         this.renderOrders();
+        this.renderCalendar();
       }
     });
 
@@ -321,6 +446,7 @@ App.admin = {
         b.status = e.target.value;
         App.storage.saveJSON(App.KEYS.bookings, App.state.bookings);
         this.renderOrders();
+        this.renderCalendar();
         return;
       }
 
@@ -411,6 +537,7 @@ App.admin = {
         document.getElementById('newOrderForm').reset();
         document.getElementById('newOrderModal').classList.remove('open');
         App.state.quoteOrderId = booking.id;
+        this.calendarDate = date;
         this.switchTab('pricing');
         App.pricing.loadOrder(booking.id);
         if (deposit > 0) {
@@ -506,6 +633,8 @@ App.admin = {
           this.fillSettingsForm();
           this.renderPresetsTable();
           this.renderOrders();
+          this.renderCalendar();
+          App.customer.renderTimeSlots();
           App.utils.showToast('Đã khôi phục dữ liệu');
         } catch (err) {
           App.utils.showToast('File không hợp lệ');

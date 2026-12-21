@@ -47,8 +47,15 @@
           </div>
 
           <div class="field">
-            <label class="field-label">Khung giờ <span class="req">*</span></label>
+            <div class="section-head section-head-sm">
+              <label class="field-label" style="margin-bottom:0;">Khung giờ <span class="req">*</span></label>
+              <span class="slot-legend">
+                <span class="legend-dot free"></span>Trống
+                <span class="legend-dot booked"></span>Đã đặt
+              </span>
+            </div>
             <div class="slots-grid" id="timeSlotsGrid"></div>
+            <div class="booked-summary-box" id="custBookedSummary"></div>
             <input type="time" id="custCustomTime" class="custom-time" aria-label="Giờ khác" />
           </div>
 
@@ -122,6 +129,7 @@
 
       <nav class="admin-nav">
         <button type="button" class="tab-btn active" data-tab="orders">Đơn giữ chỗ</button>
+        <button type="button" class="tab-btn" data-tab="calendar">Bảng lịch</button>
         <button type="button" class="tab-btn" data-tab="pricing">Tính giá</button>
         <button type="button" class="tab-btn" data-tab="settings">Cài đặt</button>
       </nav>
@@ -146,6 +154,22 @@
         </div>
 
         <div class="orders-list" id="ordersList"></div>
+      </div>
+
+      <div id="tabCalendar" class="hidden">
+        <div class="card calendar-card">
+          <div class="cal-toolbar">
+            <div class="cal-date-nav">
+              <button type="button" class="btn btn-outline btn-sm" id="btnCalPrev" aria-label="Ngày trước">‹</button>
+              <input type="date" id="calDateInput" class="cal-date-input" />
+              <button type="button" class="btn btn-outline btn-sm" id="btnCalNext" aria-label="Ngày sau">›</button>
+              <button type="button" class="btn btn-soft btn-sm" id="btnCalToday">Hôm nay</button>
+            </div>
+            <div class="cal-stats" id="calStats"></div>
+          </div>
+
+          <div class="cal-grid" id="calGrid"></div>
+        </div>
       </div>
 
       <div id="tabPricing" class="hidden">

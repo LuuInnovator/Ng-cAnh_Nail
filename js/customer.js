@@ -46,12 +46,59 @@ App.customer = {
     }
   },
 
+  getBookedTimesForDate(dateStr) {
+    const set = new Set();
+    if (!dateStr) return set;
+    (App.state.bookings || []).forEach((b) => {
+      if (b && b.date === dateStr && b.status !== 'cancelled' && b.time) {
+        set.add(String(b.time).trim());
+      }
+    });
+    return set;
+  },
+
   renderTimeSlots() {
     const grid = document.getElementById('timeSlotsGrid');
-    if (!grid) return;
-    grid.innerHTML = App.TIME_SLOTS.map((slot) => `
-      <button type="button" class="slot-btn ${App.state.selectedSlot === slot ? 'active' : ''}" data-slot="${slot}">${slot}</button>
-    `).join('');
+    const summaryEl = document.getElementById('custBookedSummary');
+    const dateInput = document.getElementById('custDate');
+    const selectedDate = dateInput ? dateInput.value : App.utils.todayISO(0);
+    const bookedSet = this.getBookedTimesForDate(selectedDate);
+
+    if (bookedSet.has(App.state.selectedSlot)) {
+      App.state.selectedSlot = '';
+    }
+
+    if (grid) {
+      grid.innerHTML = App.TIME_SLOTS.map((slot) => {
+        const isBooked = bookedSet.has(slot);
+        const isActive = !isBooked && App.state.selectedSlot === slot;
+        return `
+          <button
+            type="button"
+            class="slot-btn ${isActive ? 'active' : ''} ${isBooked ? 'is-booked' : ''}"
+            data-slot="${slot}"
+            ${isBooked ? 'disabled aria-disabled="true"' : ''}
+          >
+            <span>${slot}</span>
+            ${isBooked ? '<small class="slot-tag">Đã đặt</small>' : ''}
+          </button>
+        `;
+      }).join('');
+    }
+
+    if (summaryEl) {
+      const bookedList = Array.from(bookedSet).sort();
+      if (!bookedList.length) {
+        summaryEl.innerHTML = `<span class="muted">Ngày <strong>${App.utils.escapeHtml(App.utils.formatDateVN(selectedDate))}</strong>: tất cả khung giờ đang trống.</span>`;
+      } else {
+        summaryEl.innerHTML = `
+          <div class="booked-summary-title">Ngày ${App.utils.escapeHtml(App.utils.formatDateVN(selectedDate))} đã đặt (${bookedList.length} khung giờ):</div>
+          <div class="booked-summary-chips">
+            ${bookedList.map((t) => `<span class="booked-time-pill">${App.utils.escapeHtml(t)}</span>`).join('')}
+          </div>
+        `;
+      }
+    }
   },
 
   syncQuickDateButtons() {
@@ -161,14 +208,18 @@ App.customer = {
       btn.addEventListener('click', () => {
         document.getElementById('custDate').value = App.utils.todayISO(Number(btn.dataset.quickDate));
         this.syncQuickDateButtons();
+        this.renderTimeSlots();
       });
     });
 
-    document.getElementById('custDate').addEventListener('change', () => this.syncQuickDateButtons());
+    document.getElementById('custDate').addEventListener('change', () => {
+      this.syncQuickDateButtons();
+      this.renderTimeSlots();
+    });
 
     document.getElementById('timeSlotsGrid').addEventListener('click', (e) => {
       const btn = e.target.closest('[data-slot]');
-      if (!btn) return;
+      if (!btn || btn.disabled || btn.classList.contains('is-booked')) return;
       App.state.selectedSlot = btn.dataset.slot;
       document.getElementById('custCustomTime').value = '';
       this.renderTimeSlots();
@@ -230,6 +281,11 @@ App.customer = {
       if (!name || !phone) return App.utils.showToast('Nhập họ tên và SĐT');
       if (!date || !time) return App.utils.showToast('Chọn ngày và giờ hẹn');
 
+      const bookedSet = this.getBookedTimesForDate(date);
+      if (bookedSet.has(String(time).trim())) {
+        return App.utils.showToast(`Khung giờ ${time} ngày ${App.utils.formatDateVN(date)} đã có khách đặt, vui lòng chọn giờ khác`);
+      }
+
       const imgs = App.state.customerImages.slice();
       const booking = {
         id: 'bk_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
@@ -251,6 +307,7 @@ App.customer = {
         App.state.bookings.shift();
         return;
       }
+      this.renderTimeSlots();
       this.showConfirmation(booking);
       App.utils.showToast('Đặt lịch thành công');
     });
@@ -263,6 +320,7 @@ App.customer = {
     document.getElementById('btnNewBooking').addEventListener('click', () => {
       document.getElementById('bookingConfirmCard').classList.add('hidden');
       document.getElementById('bookingFormCard').classList.remove('hidden');
+      this.renderTimeSlots();
     });
   }
 };
