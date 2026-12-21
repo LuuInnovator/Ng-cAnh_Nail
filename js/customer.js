@@ -2,6 +2,7 @@ App.customer = {
   _slotsUnsub: null,
   _slotsDate: '',
   _submitting: false,
+  _slotsLoadError: false,
 
   applyBranding() {
     const s = App.state.settings || App.DEFAULT_SETTINGS;
@@ -95,6 +96,15 @@ App.customer = {
     return 'Hơi đông';
   },
 
+  timeMatchesSession(timeStr, sessionKey) {
+    const hour = parseInt(String(timeStr || '').split(':')[0], 10);
+    if (Number.isNaN(hour)) return false;
+    if (sessionKey === 'morning') return hour < 12;
+    if (sessionKey === 'afternoon') return hour >= 12 && hour < 17;
+    if (sessionKey === 'evening') return hour >= 17;
+    return false;
+  },
+
   subscribeSlotsForDate(dateStr) {
     if (!dateStr || !window.App || !App.cloud || !App.cloud.enabled()) return;
     if (this._slotsUnsub && this._slotsDate === dateStr) return;
@@ -103,16 +113,37 @@ App.customer = {
       this._slotsUnsub = null;
     }
     this._slotsDate = dateStr;
-    App.cloud.pullPublicSlotsByDate(dateStr).then((rows) => {
-      if (this._slotsDate !== dateStr) return;
-      App.state.publicSlotsByDate = rows || [];
-      this.renderTimeSlots();
-    }).catch(() => {});
+    this._slotsLoadError = false;
 
+    // Chỉ dùng 1 nguồn onSnapshot để tránh race condition ghi đè dữ liệu cũ
     if (App.cloud.subscribePublicSlotsByDate) {
-      this._slotsUnsub = App.cloud.subscribePublicSlotsByDate(dateStr, (rows) => {
+      this._slotsUnsub = App.cloud.subscribePublicSlotsByDate(
+        dateStr,
+        (rows) => {
+          if (this._slotsDate !== dateStr) return;
+          this._slotsLoadError = false;
+          App.state.publicSlotsByDate = Array.isArray(rows) ? rows : [];
+          this.renderTimeSlots();
+        },
+        () => {
+          if (this._slotsDate !== dateStr) return;
+          this._slotsLoadError = true;
+          this.renderTimeSlots();
+        }
+      );
+    } else if (App.cloud.pullPublicSlotsByDate) {
+      App.cloud.pullPublicSlotsByDate(dateStr).then((rows) => {
         if (this._slotsDate !== dateStr) return;
-        App.state.publicSlotsByDate = rows || [];
+        if (rows === null) {
+          this._slotsLoadError = true;
+        } else {
+          this._slotsLoadError = false;
+          App.state.publicSlotsByDate = rows;
+        }
+        this.renderTimeSlots();
+      }).catch(() => {
+        if (this._slotsDate !== dateStr) return;
+        this._slotsLoadError = true;
         this.renderTimeSlots();
       });
     }
@@ -164,7 +195,9 @@ App.customer = {
 
     if (summaryEl) {
       const dateVN = App.utils.formatDateVN(selectedDate);
-      if (!dayBookings.length) {
+      if (this._slotsLoadError && !dayBookings.length) {
+        summaryEl.innerHTML = `Chưa tải được lịch trống ngày <strong>${App.utils.escapeHtml(dateVN)}</strong> (kiểm tra mạng hoặc thử tải lại trang).`;
+      } else if (!dayBookings.length) {
         summaryEl.innerHTML = `Ngày <strong>${App.utils.escapeHtml(dateVN)}</strong>: hiện chưa có lịch nhận, bạn chọn giờ mong muốn bên dưới nhé.`;
       } else {
         const times = dayBookings
@@ -267,6 +300,9 @@ App.customer = {
       ['Ảnh mẫu', b.images.length ? `${b.images.length} ảnh` : 'Gửi sau qua Zalo']
     ];
     if (b.note) rows.push(['Ghi chú', b.note]);
+    if (b._dirty) {
+      rows.push(['Trạng thái', 'Chưa đồng bộ mạng — vui lòng gửi tin Zalo cho tiệm để giữ lịch']);
+    }
 
     document.getElementById('confirmSummary').innerHTML = rows
       .map(([k, v]) => `<li><span>${App.utils.escapeHtml(k)}</span><span>${App.utils.escapeHtml(v)}</span></li>`)
@@ -300,18 +336,31 @@ App.customer = {
     document.getElementById('timeSlotsGrid').addEventListener('click', (e) => {
       const card = e.target.closest('[data-session]');
       if (!card) return;
-      App.state.selectedSession = card.dataset.session;
+      const sessionKey = card.dataset.session;
+      const defaultTime = card.dataset.defaultTime || '14:00';
+      App.state.selectedSession = sessionKey;
+
       const customTime = document.getElementById('custCustomTime');
-      if (customTime && !customTime.value) {
-        customTime.value = card.dataset.defaultTime || '14:00';
+      if (customTime) {
+        if (!customTime.value || !this.timeMatchesSession(customTime.value, sessionKey)) {
+          customTime.value = defaultTime;
+        }
+        App.state.selectedSlot = customTime.value;
+      } else {
+        App.state.selectedSlot = defaultTime;
       }
-      App.state.selectedSlot = (customTime && customTime.value) || card.dataset.defaultTime || '14:00';
       this.renderTimeSlots();
     });
 
     document.getElementById('custCustomTime').addEventListener('input', (e) => {
       if (!e.target.value) return;
-      App.state.selectedSlot = e.target.value;
+      const val = e.target.value;
+      App.state.selectedSlot = val;
+      const hour = parseInt(val.split(':')[0], 10);
+      if (!Number.isNaN(hour)) {
+        App.state.selectedSession = hour < 12 ? 'morning' : (hour < 17 ? 'afternoon' : 'evening');
+        this.renderTimeSlots();
+      }
     });
 
     const uploadZone = document.getElementById('uploadZone');
@@ -400,14 +449,21 @@ App.customer = {
           App.state.bookings.shift();
           return;
         }
+
+        let cloudOk = false;
         if (App.cloud && App.cloud.enabled()) {
-          const ok = await App.cloud.upsertBooking(booking).catch(() => false);
-          booking._dirty = !ok;
+          cloudOk = await App.cloud.upsertBooking(booking).catch(() => false);
+          booking._dirty = !cloudOk;
           App.storage.saveJSON(App.KEYS.bookings, App.state.bookings);
         }
+
         this.renderTimeSlots();
         this.showConfirmation(booking);
-        App.utils.showToast('Đặt lịch thành công');
+        if (App.cloud && App.cloud.enabled() && !cloudOk) {
+          App.utils.showToast('Chưa gửi được lên cloud — hãy copy tin nhắn gửi Zalo tiệm');
+        } else {
+          App.utils.showToast('Đặt lịch thành công');
+        }
       } finally {
         this._submitting = false;
         if (submitBtn) {

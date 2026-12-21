@@ -4,7 +4,7 @@ App.cloud = (() => {
   const SDK_VERSION = '10.14.1';
   const COL_BOOKINGS = 'bookings';
   const COL_SLOTS = 'slots';
-  const MAX_IMAGE_CHARS = 220000;
+  const MAX_IMAGE_CHARS = 160000; // Giới hạn an toàn (4 ảnh ~640KB < 1MiB của Firestore)
 
   let _sdkPromise = null;
   let _sdk = null;
@@ -13,6 +13,7 @@ App.cloud = (() => {
   let _writeQueue = Promise.resolve();
   let _lastError = null;
   const _authListeners = new Set();
+  const _knownSlotIds = new Map(); // Lưu slotId cũ theo bookingId để tự hủy khi Admin đổi ngày/giờ
 
   function getConfig() {
     const cfg = window.FIREBASE_CONFIG;
@@ -50,6 +51,18 @@ App.cloud = (() => {
     if (!m) return s;
     const [h, min] = m[1].split(':');
     return `${String(h).padStart(2, '0')}:${min}`;
+  }
+
+  function makeSlotDocId(dateStr, timeStr, bookingId) {
+    const cleanDate = normalizeDateStr(dateStr).replace(/[^0-9-]/g, '');
+    const cleanTime = normalizeTimeStr(timeStr).replace(/[^0-9:]/g, '');
+    const cleanId = String(bookingId || '').replace(/[^a-zA-Z0-9_-]/g, '');
+    return `${cleanDate}_${cleanTime}_${cleanId}`;
+  }
+
+  function rememberBookingSlot(booking) {
+    if (!booking || !booking.id || !booking.date || !booking.time) return;
+    _knownSlotIds.set(String(booking.id), makeSlotDocId(booking.date, booking.time, booking.id));
   }
 
   function sanitizeBooking(booking) {
@@ -212,44 +225,32 @@ App.cloud = (() => {
     return Boolean(_sdk && _sdk.auth && _sdk.auth.currentUser);
   }
 
-  function makeSlotDocId(dateStr, timeStr, bookingId) {
-    const cleanDate = normalizeDateStr(dateStr).replace(/[^0-9-]/g, '');
-    const cleanTime = normalizeTimeStr(timeStr).replace(/[^0-9:]/g, '');
-    const cleanId = String(bookingId || '').replace(/[^a-zA-Z0-9_-]/g, '');
-    return `${cleanDate}_${cleanTime}_${cleanId}`;
-  }
-
-  // Hàm nội bộ ghi trực tiếp vào collection slots (KHÔNG gọi enqueueWrite để tránh deadlock)
-  async function writeSlotMirrorDirect(sdk, booking) {
-    const date = normalizeDateStr(booking && booking.date);
-    const time = normalizeTimeStr(booking && booking.time);
-    if (!sdk || !date || !time || !booking.id) return false;
-
-    const slotId = makeSlotDocId(date, time, booking.id);
-    const status = booking.status === 'cancelled' ? 'cancelled' : 'booked';
-    await sdk.setDoc(
-      sdk.doc(sdk.db, COL_SLOTS, slotId),
-      {
-        date,
-        time,
-        status,
-        bookingId: String(booking.id || ''),
-        updatedAt: new Date().toISOString()
-      },
-      { merge: true }
-    );
-    return true;
-  }
-
   async function upsertSlotMirror(booking) {
     if (!enabled() || !booking) return false;
+    const date = normalizeDateStr(booking.date);
+    const time = normalizeTimeStr(booking.time);
+    if (!date || !time || !booking.id) return false;
+
     return enqueueWrite(async () => {
       try {
         const sdk = await ensureSdk();
         if (!sdk) return false;
-        const ok = await writeSlotMirrorDirect(sdk, booking);
+        const slotId = makeSlotDocId(date, time, booking.id);
+        const status = booking.status === 'cancelled' ? 'cancelled' : 'booked';
+        await sdk.setDoc(
+          sdk.doc(sdk.db, COL_SLOTS, slotId),
+          {
+            date,
+            time,
+            status,
+            bookingId: String(booking.id || ''),
+            updatedAt: new Date().toISOString()
+          },
+          { merge: true }
+        );
+        rememberBookingSlot(booking);
         setError(null);
-        return ok;
+        return true;
       } catch (err) {
         setError(err);
         console.error('[App.cloud.upsertSlotMirror]', err);
@@ -278,10 +279,10 @@ App.cloud = (() => {
 
   async function pullPublicSlotsByDate(dateStr) {
     const date = normalizeDateStr(dateStr);
-    if (!enabled() || !date) return [];
+    if (!enabled() || !date) return null;
     try {
       const sdk = await ensureSdk();
-      if (!sdk) return [];
+      if (!sdk) return null;
       const q = sdk.query(
         sdk.collection(sdk.db, COL_SLOTS),
         sdk.where('date', '==', date)
@@ -293,11 +294,11 @@ App.cloud = (() => {
     } catch (err) {
       setError(err);
       console.error('[App.cloud.pullPublicSlotsByDate]', err);
-      return [];
+      return null; // Trả null để caller không ghi đè dữ liệu cũ thành mảng rỗng
     }
   }
 
-  function subscribePublicSlotsByDate(dateStr, onChange) {
+  function subscribePublicSlotsByDate(dateStr, onChange, onError) {
     const date = normalizeDateStr(dateStr);
     if (!enabled() || !date || typeof onChange !== 'function') return () => {};
     let unsub = () => {};
@@ -314,15 +315,20 @@ App.cloud = (() => {
           q,
           (snap) => {
             if (cancelled) return;
+            setError(null);
             onChange(mapSlotSnapshot(snap, date));
           },
           (err) => {
             setError(err);
             console.error('[App.cloud.subscribePublicSlotsByDate]', err);
+            if (typeof onError === 'function') onError(err);
           }
         );
       })
-      .catch(() => {});
+      .catch((err) => {
+        setError(err);
+        if (typeof onError === 'function') onError(err);
+      });
 
     return () => {
       cancelled = true;
@@ -334,12 +340,14 @@ App.cloud = (() => {
     const rows = [];
     snap.forEach((d) => {
       const data = d.data() || {};
-      rows.push({
+      const item = {
         ...data,
         id: String(data.id || d.id),
         date: normalizeDateStr(data.date),
         time: normalizeTimeStr(data.time)
-      });
+      };
+      rememberBookingSlot(item);
+      rows.push(item);
     });
     rows.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
     return rows;
@@ -378,6 +386,7 @@ App.cloud = (() => {
           sdk.collection(sdk.db, COL_BOOKINGS),
           (snap) => {
             if (cancelled) return;
+            setError(null);
             onChange(mapBookingsSnapshot(snap));
           },
           (err) => {
@@ -394,6 +403,7 @@ App.cloud = (() => {
     };
   }
 
+  // Ghi nguyên tử bookings + slots bằng writeBatch (cùng thành công hoặc cùng hủy)
   async function upsertBooking(booking) {
     if (!enabled()) return false;
     const clean = sanitizeBooking(booking);
@@ -403,8 +413,40 @@ App.cloud = (() => {
       try {
         const sdk = await ensureSdk();
         if (!sdk) return false;
-        await sdk.setDoc(sdk.doc(sdk.db, COL_BOOKINGS, clean.id), clean, { merge: true });
-        await writeSlotMirrorDirect(sdk, clean);
+
+        const batch = sdk.writeBatch(sdk.db);
+        const nowIso = new Date().toISOString();
+
+        batch.set(sdk.doc(sdk.db, COL_BOOKINGS, clean.id), clean, { merge: true });
+
+        if (clean.date && clean.time) {
+          const newSlotId = makeSlotDocId(clean.date, clean.time, clean.id);
+          const oldSlotId = _knownSlotIds.get(clean.id);
+
+          // Nếu Admin đổi ngày/giờ đơn, tự hủy slot cũ để không để lại lịch ảo
+          if (oldSlotId && oldSlotId !== newSlotId && sdk.auth && sdk.auth.currentUser) {
+            batch.set(
+              sdk.doc(sdk.db, COL_SLOTS, oldSlotId),
+              { status: 'cancelled', bookingId: clean.id, updatedAt: nowIso },
+              { merge: true }
+            );
+          }
+
+          batch.set(
+            sdk.doc(sdk.db, COL_SLOTS, newSlotId),
+            {
+              date: clean.date,
+              time: clean.time,
+              status: clean.status === 'cancelled' ? 'cancelled' : 'booked',
+              bookingId: clean.id,
+              updatedAt: nowIso
+            },
+            { merge: true }
+          );
+        }
+
+        await batch.commit();
+        rememberBookingSlot(clean);
         setError(null);
         return true;
       } catch (err) {
@@ -417,36 +459,54 @@ App.cloud = (() => {
 
   async function deleteBooking(id, bookingMeta) {
     if (!enabled() || !id) return false;
+    const cleanId = String(id);
+
     return enqueueWrite(async () => {
       try {
+        const user = await waitForAuthReady();
         const sdk = await ensureSdk();
         if (!sdk) return false;
 
-        let bookingDeleted = false;
-        if (sdk.auth && sdk.auth.currentUser) {
-          await sdk.deleteDoc(sdk.doc(sdk.db, COL_BOOKINGS, String(id)));
-          bookingDeleted = true;
-        }
-
         const date = normalizeDateStr(bookingMeta && bookingMeta.date);
         const time = normalizeTimeStr(bookingMeta && bookingMeta.time);
-        if (date && time) {
-          const slotId = makeSlotDocId(date, time, id);
-          await sdk.setDoc(
-            sdk.doc(sdk.db, COL_SLOTS, slotId),
+        const knownSlotId = _knownSlotIds.get(cleanId);
+        const targetSlotId = (date && time) ? makeSlotDocId(date, time, cleanId) : knownSlotId;
+
+        if (!user) {
+          setError(new Error('Chưa đăng nhập Admin để xóa đơn trên cloud'));
+          return false;
+        }
+
+        const batch = sdk.writeBatch(sdk.db);
+        const nowIso = new Date().toISOString();
+
+        batch.delete(sdk.doc(sdk.db, COL_BOOKINGS, cleanId));
+
+        if (targetSlotId) {
+          batch.set(
+            sdk.doc(sdk.db, COL_SLOTS, targetSlotId),
             {
-              date,
-              time,
+              date: date || '',
+              time: time || '',
               status: 'cancelled',
-              bookingId: String(id),
-              updatedAt: new Date().toISOString()
+              bookingId: cleanId,
+              updatedAt: nowIso
             },
             { merge: true }
           );
         }
+        if (knownSlotId && knownSlotId !== targetSlotId) {
+          batch.set(
+            sdk.doc(sdk.db, COL_SLOTS, knownSlotId),
+            { status: 'cancelled', bookingId: cleanId, updatedAt: nowIso },
+            { merge: true }
+          );
+        }
 
+        await batch.commit();
+        _knownSlotIds.delete(cleanId);
         setError(null);
-        return bookingDeleted || Boolean(date && time);
+        return true;
       } catch (err) {
         setError(err);
         console.error('[App.cloud.deleteBooking]', err);
