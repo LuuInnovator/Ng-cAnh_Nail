@@ -9,9 +9,10 @@ App.cloud = (() => {
   let _sdkPromise = null;
   let _sdk = null;
   let _authReadyPromise = null;
+  let _authUnsubInternal = null;
   let _writeQueue = Promise.resolve();
   let _lastError = null;
-  let _authListeners = new Set();
+  const _authListeners = new Set();
 
   function getConfig() {
     const cfg = window.FIREBASE_CONFIG;
@@ -33,7 +34,10 @@ App.cloud = (() => {
 
   function normalizeDateStr(val) {
     if (!val) return '';
-    if (val instanceof Date) return val.toISOString().slice(0, 10);
+    if (val instanceof Date) {
+      if (Number.isNaN(val.getTime())) return '';
+      return val.toISOString().slice(0, 10);
+    }
     const s = String(val).trim();
     const m = s.match(/^(\d{4}-\d{2}-\d{2})/);
     return m ? m[1] : s;
@@ -57,6 +61,7 @@ App.cloud = (() => {
 
     const date = normalizeDateStr(booking.date);
     const time = normalizeTimeStr(booking.time);
+    const nowIso = new Date().toISOString();
 
     return {
       id: String(booking.id),
@@ -71,8 +76,8 @@ App.cloud = (() => {
       samplePending: Boolean(booking.samplePending ?? safeImgs.length === 0),
       status: String(booking.status || 'waiting'),
       quote: booking.quote && typeof booking.quote === 'object' ? booking.quote : null,
-      createdAt: String(booking.createdAt || new Date().toISOString()),
-      updatedAt: new Date().toISOString()
+      createdAt: String(booking.createdAt || nowIso),
+      updatedAt: String(booking.updatedAt || nowIso)
     };
   }
 
@@ -112,24 +117,34 @@ App.cloud = (() => {
         _sdk = { app, db, auth, ...modFs, ...modAuth };
         window._nailCloud = _sdk;
 
+        if (_authUnsubInternal) {
+          try { _authUnsubInternal(); } catch (_) {}
+          _authUnsubInternal = null;
+        }
+
+        let resolveReady;
         _authReadyPromise = new Promise((resolve) => {
-          let settled = false;
-          const unsub = modAuth.onAuthStateChanged(auth, (user) => {
-            if (!settled) {
-              settled = true;
-              resolve(user || null);
-            }
-            _authListeners.forEach((fn) => {
-              try { fn(user || null); } catch (_) {}
-            });
+          resolveReady = resolve;
+        });
+
+        let settled = false;
+        const timer = setTimeout(() => {
+          if (!settled) {
+            settled = true;
+            resolveReady(auth.currentUser || null);
+          }
+        }, 3000);
+
+        _authUnsubInternal = modAuth.onAuthStateChanged(auth, (user) => {
+          const current = user || null;
+          if (!settled) {
+            settled = true;
+            clearTimeout(timer);
+            resolveReady(current);
+          }
+          _authListeners.forEach((fn) => {
+            try { fn(current); } catch (_) {}
           });
-          setTimeout(() => {
-            if (!settled) {
-              settled = true;
-              resolve(auth.currentUser || null);
-            }
-            void unsub;
-          }, 2500);
         });
 
         setError(null);
@@ -156,10 +171,14 @@ App.cloud = (() => {
     _authListeners.add(cb);
     ensureSdk()
       .then((sdk) => {
-        if (sdk && sdk.auth) cb(sdk.auth.currentUser || null);
+        if (sdk && sdk.auth && _authListeners.has(cb)) {
+          cb(sdk.auth.currentUser || null);
+        }
       })
       .catch(() => {});
-    return () => _authListeners.delete(cb);
+    return () => {
+      _authListeners.delete(cb);
+    };
   }
 
   async function signInAdmin(email, password) {
@@ -181,7 +200,10 @@ App.cloud = (() => {
     if (!sdk || !sdk.auth) return;
     try {
       await sdk.signOut(sdk.auth);
-    } catch (_) {}
+      setError(null);
+    } catch (err) {
+      setError(err);
+    }
   }
 
   function isAdminSignedIn() {
@@ -228,6 +250,23 @@ App.cloud = (() => {
     });
   }
 
+  function mapSlotSnapshot(snap, fallbackDate) {
+    const rows = [];
+    snap.forEach((d) => {
+      const data = d.data() || {};
+      const status = String(data.status || 'booked');
+      if (status !== 'cancelled') {
+        rows.push({
+          id: d.id,
+          date: normalizeDateStr(data.date || fallbackDate),
+          time: normalizeTimeStr(data.time || ''),
+          status
+        });
+      }
+    });
+    return rows;
+  }
+
   async function pullPublicSlotsByDate(dateStr) {
     const date = normalizeDateStr(dateStr);
     if (!enabled() || !date) return [];
@@ -239,19 +278,7 @@ App.cloud = (() => {
         sdk.where('date', '==', date)
       );
       const snap = await sdk.getDocs(q);
-      const rows = [];
-      snap.forEach((d) => {
-        const data = d.data() || {};
-        const status = String(data.status || 'booked');
-        if (status !== 'cancelled') {
-          rows.push({
-            id: d.id,
-            date: normalizeDateStr(data.date || date),
-            time: normalizeTimeStr(data.time || ''),
-            status
-          });
-        }
-      });
+      const rows = mapSlotSnapshot(snap, date);
       setError(null);
       return rows;
     } catch (err) {
@@ -259,6 +286,54 @@ App.cloud = (() => {
       console.error('[App.cloud.pullPublicSlotsByDate]', err);
       return [];
     }
+  }
+
+  function subscribePublicSlotsByDate(dateStr, onChange) {
+    const date = normalizeDateStr(dateStr);
+    if (!enabled() || !date || typeof onChange !== 'function') return () => {};
+    let unsub = () => {};
+    let cancelled = false;
+
+    ensureSdk()
+      .then((sdk) => {
+        if (!sdk || cancelled) return;
+        const q = sdk.query(
+          sdk.collection(sdk.db, COL_SLOTS),
+          sdk.where('date', '==', date)
+        );
+        unsub = sdk.onSnapshot(
+          q,
+          (snap) => {
+            if (cancelled) return;
+            onChange(mapSlotSnapshot(snap, date));
+          },
+          (err) => {
+            setError(err);
+            console.error('[App.cloud.subscribePublicSlotsByDate]', err);
+          }
+        );
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+      try { unsub(); } catch (_) {}
+    };
+  }
+
+  function mapBookingsSnapshot(snap) {
+    const rows = [];
+    snap.forEach((d) => {
+      const data = d.data() || {};
+      rows.push({
+        ...data,
+        id: String(data.id || d.id),
+        date: normalizeDateStr(data.date),
+        time: normalizeTimeStr(data.time)
+      });
+    });
+    rows.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+    return rows;
   }
 
   async function pullBookings() {
@@ -270,17 +345,7 @@ App.cloud = (() => {
       if (!sdk) return null;
 
       const snap = await sdk.getDocs(sdk.collection(sdk.db, COL_BOOKINGS));
-      const rows = [];
-      snap.forEach((d) => {
-        const data = d.data() || {};
-        rows.push({
-          ...data,
-          id: String(data.id || d.id),
-          date: normalizeDateStr(data.date),
-          time: normalizeTimeStr(data.time)
-        });
-      });
-      rows.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+      const rows = mapBookingsSnapshot(snap);
       setError(null);
       return rows;
     } catch (err) {
@@ -288,6 +353,36 @@ App.cloud = (() => {
       console.error('[App.cloud.pullBookings]', err);
       return null;
     }
+  }
+
+  function subscribeBookings(onChange) {
+    if (!enabled() || typeof onChange !== 'function') return () => {};
+    let unsub = () => {};
+    let cancelled = false;
+
+    waitForAuthReady()
+      .then(async (user) => {
+        if (!user || cancelled) return;
+        const sdk = await ensureSdk();
+        if (!sdk || cancelled) return;
+        unsub = sdk.onSnapshot(
+          sdk.collection(sdk.db, COL_BOOKINGS),
+          (snap) => {
+            if (cancelled) return;
+            onChange(mapBookingsSnapshot(snap));
+          },
+          (err) => {
+            setError(err);
+            console.error('[App.cloud.subscribeBookings]', err);
+          }
+        );
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+      try { unsub(); } catch (_) {}
+    };
   }
 
   async function upsertBooking(booking) {
@@ -317,9 +412,13 @@ App.cloud = (() => {
       try {
         const sdk = await ensureSdk();
         if (!sdk) return false;
+
+        let bookingDeleted = false;
         if (sdk.auth && sdk.auth.currentUser) {
           await sdk.deleteDoc(sdk.doc(sdk.db, COL_BOOKINGS, String(id)));
+          bookingDeleted = true;
         }
+
         const date = normalizeDateStr(bookingMeta && bookingMeta.date);
         const time = normalizeTimeStr(bookingMeta && bookingMeta.time);
         if (date && time) {
@@ -336,8 +435,9 @@ App.cloud = (() => {
             { merge: true }
           );
         }
+
         setError(null);
-        return true;
+        return bookingDeleted || Boolean(date && time);
       } catch (err) {
         setError(err);
         console.error('[App.cloud.deleteBooking]', err);
@@ -357,7 +457,9 @@ App.cloud = (() => {
     isAdminSignedIn,
     upsertSlotMirror,
     pullPublicSlotsByDate,
+    subscribePublicSlotsByDate,
     pullBookings,
+    subscribeBookings,
     upsertBooking,
     deleteBooking
   };

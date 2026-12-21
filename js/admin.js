@@ -1,6 +1,7 @@
 App.admin = {
   calendarDate: '',
-  _cloudUnsub: null,
+  _authUnsub: null,
+  _bookingsUnsub: null,
   _syncInFlight: false,
   _defaultAdminEmail: 'admin@ngocanhlenail.local',
 
@@ -21,7 +22,6 @@ App.admin = {
         return;
       }
 
-      // Nếu bản local đang có cờ _dirty (chưa đẩy lên cloud thành công) thì ưu tiên giữ local
       if (prev._dirty && !item._dirty) {
         const prevTs = this._getBookingTs(prev);
         const nextTs = this._getBookingTs(item);
@@ -49,6 +49,37 @@ App.admin = {
     );
   },
 
+  _applyRemoteBookings(remote) {
+    if (!Array.isArray(remote)) return;
+    const merged = this._mergeBookings(App.state.bookings, remote);
+    App.state.bookings = merged;
+    App.storage.saveJSON(App.KEYS.bookings, merged);
+
+    if (App.state.activeAdminTab === 'orders') this.renderOrders();
+    if (App.state.activeAdminTab === 'calendar') this.renderCalendar();
+    if (App.state.activeAdminTab === 'pricing' && App.pricing) {
+      App.pricing.populateOrderSelect();
+      if (App.state.quoteOrderId) App.pricing.renderCustomerMeta();
+    }
+    if (App.customer && typeof App.customer.renderTimeSlots === 'function') {
+      App.customer.renderTimeSlots();
+    }
+  },
+
+  _stopBookingsSubscription() {
+    if (this._bookingsUnsub) {
+      try { this._bookingsUnsub(); } catch (_) {}
+      this._bookingsUnsub = null;
+    }
+  },
+
+  _ensureBookingsSubscription() {
+    if (this._bookingsUnsub || !window.App || !App.cloud || !App.cloud.subscribeBookings) return;
+    this._bookingsUnsub = App.cloud.subscribeBookings((remote) => {
+      this._applyRemoteBookings(remote);
+    });
+  },
+
   async syncFromCloud(forceRender = true) {
     if (!window.App || !App.cloud || !App.cloud.enabled()) return false;
     if (this._syncInFlight) return false;
@@ -64,11 +95,15 @@ App.admin = {
       App.state.bookings = merged;
       App.storage.saveJSON(App.KEYS.bookings, merged);
 
-      // Đẩy lại các đơn còn _dirty nếu đã có phiên đăng nhập
+      let pushedAny = false;
       for (const item of merged) {
         if (item && item._dirty) {
-          await this._pushBookingCloud(item);
+          const ok = await this._pushBookingCloud(item, false);
+          if (ok) pushedAny = true;
         }
+      }
+      if (pushedAny) {
+        App.storage.saveJSON(App.KEYS.bookings, App.state.bookings);
       }
 
       if (forceRender) {
@@ -82,6 +117,7 @@ App.admin = {
           App.customer.renderTimeSlots();
         }
       }
+      this._ensureBookingsSubscription();
       return true;
     } finally {
       this._syncInFlight = false;
@@ -89,33 +125,36 @@ App.admin = {
   },
 
   _bindCloudAuthListener() {
-    if (this._cloudUnsub || !window.App || !App.cloud || !App.cloud.onAuthChange) return;
-    this._cloudUnsub = App.cloud.onAuthChange((user) => {
-      if (user) {
-        App.state.isAdminUnlocked = true;
-        this.syncFromCloud(true).catch(() => {});
-      }
+    if (this._authUnsub || !window.App || !App.cloud || !App.cloud.onAuthChange) return;
+    this._authUnsub = App.cloud.onAuthChange((user) => {
+      this._stopBookingsSubscription();
+      if (!user) return;
+      App.state.isAdminUnlocked = true;
+      this.syncFromCloud(true).catch(() => {});
+      this._ensureBookingsSubscription();
     });
   },
 
-  async _pushBookingCloud(booking) {
+  async _pushBookingCloud(booking, shouldPersist = true) {
     if (!booking || !window.App || !App.cloud || !App.cloud.enabled()) return false;
     try {
       const ok = await App.cloud.upsertBooking(booking);
+      const target = (App.state.bookings || []).find((x) => x && x.id === booking.id) || booking;
       if (ok) {
-        booking._dirty = false;
-        App.storage.saveJSON(App.KEYS.bookings, App.state.bookings);
-        if (booking.imagesDropped && App.utils && App.utils.showToast) {
+        target._dirty = false;
+        if (shouldPersist) App.storage.saveJSON(App.KEYS.bookings, App.state.bookings);
+        if (target.imagesDropped && App.utils && App.utils.showToast) {
           App.utils.showToast('Một số ảnh quá nặng đã bị lược khi đồng bộ cloud');
         }
         return true;
       }
-      booking._dirty = true;
-      App.storage.saveJSON(App.KEYS.bookings, App.state.bookings);
+      target._dirty = true;
+      if (shouldPersist) App.storage.saveJSON(App.KEYS.bookings, App.state.bookings);
       return false;
     } catch (err) {
-      booking._dirty = true;
-      App.storage.saveJSON(App.KEYS.bookings, App.state.bookings);
+      const target = (App.state.bookings || []).find((x) => x && x.id === booking.id) || booking;
+      target._dirty = true;
+      if (shouldPersist) App.storage.saveJSON(App.KEYS.bookings, App.state.bookings);
       console.error('[App.admin._pushBookingCloud]', err);
       return false;
     }
@@ -516,6 +555,7 @@ App.admin = {
     document.getElementById('btnBackToCustomer').addEventListener('click', () => this.hideView());
     document.getElementById('btnLockAdmin').addEventListener('click', async () => {
       App.state.isAdminUnlocked = false;
+      this._stopBookingsSubscription();
       if (window.App && App.cloud && App.cloud.signOutAdmin) {
         await App.cloud.signOutAdmin().catch(() => {});
       }
@@ -613,6 +653,9 @@ App.admin = {
         if (App.state.quoteOrderId === id) App.state.quoteOrderId = '';
         this.renderOrders();
         this.renderCalendar();
+        if (App.customer && typeof App.customer.renderTimeSlots === 'function') {
+          App.customer.renderTimeSlots();
+        }
       }
     });
 
@@ -627,6 +670,9 @@ App.admin = {
         await this._pushBookingCloud(b);
         this.renderOrders();
         this.renderCalendar();
+        if (App.customer && typeof App.customer.renderTimeSlots === 'function') {
+          App.customer.renderTimeSlots();
+        }
         return;
       }
 
@@ -815,8 +861,9 @@ App.admin = {
             App.storage.saveJSON(App.KEYS.bookings, App.state.bookings);
             if (window.App && App.cloud && App.cloud.enabled() && App.cloud.isAdminSignedIn && App.cloud.isAdminSignedIn()) {
               for (const b of App.state.bookings) {
-                if (b._dirty) await this._pushBookingCloud(b);
+                if (b._dirty) await this._pushBookingCloud(b, false);
               }
+              App.storage.saveJSON(App.KEYS.bookings, App.state.bookings);
             }
           }
           if (Array.isArray(parsed.presets)) {
