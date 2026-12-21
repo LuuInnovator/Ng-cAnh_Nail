@@ -17,16 +17,27 @@ App.admin = {
       const id = String(item.id);
       const prev = map.get(id);
       if (!prev) {
-        map.set(id, item);
+        map.set(id, Object.assign({}, item));
         return;
       }
+
+      // Nếu bản local đang có cờ _dirty (chưa đẩy lên cloud thành công) thì ưu tiên giữ local
+      if (prev._dirty && !item._dirty) {
+        const prevTs = this._getBookingTs(prev);
+        const nextTs = this._getBookingTs(item);
+        if (prevTs >= nextTs) {
+          map.set(id, Object.assign({}, item, prev));
+          return;
+        }
+      }
+
       const prevTs = this._getBookingTs(prev);
       const nextTs = this._getBookingTs(item);
       if (nextTs > prevTs) {
-        map.set(id, Object.assign({}, prev, item));
+        map.set(id, Object.assign({}, prev, item, { _dirty: false }));
       } else if (nextTs === prevTs) {
         const mergedImgs = (Array.isArray(item.images) && item.images.length) ? item.images : (prev.images || []);
-        map.set(id, Object.assign({}, prev, item, { images: mergedImgs }));
+        map.set(id, Object.assign({}, prev, item, { images: mergedImgs, _dirty: false }));
       }
     };
 
@@ -52,6 +63,13 @@ App.admin = {
       const merged = this._mergeBookings(App.state.bookings, remote);
       App.state.bookings = merged;
       App.storage.saveJSON(App.KEYS.bookings, merged);
+
+      // Đẩy lại các đơn còn _dirty nếu đã có phiên đăng nhập
+      for (const item of merged) {
+        if (item && item._dirty) {
+          await this._pushBookingCloud(item);
+        }
+      }
 
       if (forceRender) {
         if (App.state.activeAdminTab === 'orders') this.renderOrders();
@@ -81,11 +99,25 @@ App.admin = {
   },
 
   async _pushBookingCloud(booking) {
-    if (!booking || !window.App || !App.cloud || !App.cloud.enabled()) return;
+    if (!booking || !window.App || !App.cloud || !App.cloud.enabled()) return false;
     try {
-      await App.cloud.upsertBooking(booking);
+      const ok = await App.cloud.upsertBooking(booking);
+      if (ok) {
+        booking._dirty = false;
+        App.storage.saveJSON(App.KEYS.bookings, App.state.bookings);
+        if (booking.imagesDropped && App.utils && App.utils.showToast) {
+          App.utils.showToast('Một số ảnh quá nặng đã bị lược khi đồng bộ cloud');
+        }
+        return true;
+      }
+      booking._dirty = true;
+      App.storage.saveJSON(App.KEYS.bookings, App.state.bookings);
+      return false;
     } catch (err) {
+      booking._dirty = true;
+      App.storage.saveJSON(App.KEYS.bookings, App.state.bookings);
       console.error('[App.admin._pushBookingCloud]', err);
+      return false;
     }
   },
 
@@ -290,6 +322,7 @@ App.admin = {
       const updatedTxt = b.sampleUpdatedAt ? App.utils.formatShortDateTime(b.sampleUpdatedAt) : '';
       const changeCount = Number(b.sampleChangeCount) || 0;
       const quoteBtnLabel = hasQuote ? 'Sửa giá' : (hasDepositOnly ? 'Tính giá mẫu' : 'Tính giá');
+      const syncTag = b._dirty ? '<span class="txt-warn">Chờ đồng bộ cloud</span>' : '';
 
       let priceStripHtml = '';
       if (hasDepositOnly) {
@@ -319,7 +352,7 @@ App.admin = {
             <div class="order-head-info">
               <span class="order-id">${App.utils.escapeHtml(b.code)}</span>
               <div class="order-name">${App.utils.escapeHtml(b.name)}</div>
-              <div class="order-meta">${App.utils.escapeHtml(b.time)} • ${App.utils.escapeHtml(App.utils.formatDateVN(b.date))}${b.phone ? ` • ${App.utils.escapeHtml(b.phone)}` : ''}</div>
+              <div class="order-meta">${App.utils.escapeHtml(b.time)} • ${App.utils.escapeHtml(App.utils.formatDateVN(b.date))}${b.phone ? ` • ${App.utils.escapeHtml(b.phone)}` : ''} ${syncTag}</div>
             </div>
             <select class="status-select-pill ${st.cls}" data-action="status" data-id="${App.utils.escapeHtml(b.id)}" aria-label="Trạng thái đơn">
               ${Object.entries(App.STATUS_MAP).map(([k, v]) => `<option value="${k}" ${b.status === k ? 'selected' : ''}>${v.label}</option>`).join('')}
@@ -546,6 +579,7 @@ App.admin = {
         e.stopPropagation();
         if (App.storage.removeBookingImage(App.state.bookings[idx], Number(btn.dataset.imgIdx))) {
           App.state.bookings[idx].updatedAt = new Date().toISOString();
+          App.state.bookings[idx]._dirty = true;
           App.storage.saveJSON(App.KEYS.bookings, App.state.bookings);
           await this._pushBookingCloud(App.state.bookings[idx]);
           this.renderOrders();
@@ -571,7 +605,10 @@ App.admin = {
         App.state.bookings.splice(idx, 1);
         App.storage.saveJSON(App.KEYS.bookings, App.state.bookings);
         if (window.App && App.cloud && App.cloud.deleteBooking) {
-          await App.cloud.deleteBooking(id, { date: target.date, time: target.time }).catch(() => {});
+          const ok = await App.cloud.deleteBooking(id, { date: target.date, time: target.time }).catch(() => false);
+          if (!ok && App.utils && App.utils.showToast) {
+            App.utils.showToast('Đã xóa ở máy, kiểm tra lại quyền xóa trên Firestore');
+          }
         }
         if (App.state.quoteOrderId === id) App.state.quoteOrderId = '';
         this.renderOrders();
@@ -585,6 +622,7 @@ App.admin = {
         if (!b) return;
         b.status = e.target.value;
         b.updatedAt = new Date().toISOString();
+        b._dirty = true;
         App.storage.saveJSON(App.KEYS.bookings, App.state.bookings);
         await this._pushBookingCloud(b);
         this.renderOrders();
@@ -599,6 +637,7 @@ App.admin = {
       try {
         if (b && await App.storage.updateBookingImages(b, uploadMode, snapshot)) {
           b.updatedAt = new Date().toISOString();
+          b._dirty = true;
           App.storage.saveJSON(App.KEYS.bookings, App.state.bookings);
           await this._pushBookingCloud(b);
           this.renderOrders();
@@ -677,7 +716,8 @@ App.admin = {
         status: deposit > 0 ? 'deposited' : 'waiting',
         quote: initialQuote,
         createdAt: nowIso,
-        updatedAt: nowIso
+        updatedAt: nowIso,
+        _dirty: true
       };
       App.state.bookings.unshift(booking);
       if (App.storage.saveJSON(App.KEYS.bookings, App.state.bookings)) {
@@ -770,11 +810,12 @@ App.admin = {
             App.storage.saveJSON(App.KEYS.settings, App.state.settings);
           }
           if (Array.isArray(parsed.bookings)) {
-            App.state.bookings = this._mergeBookings(App.state.bookings, parsed.bookings);
+            const marked = parsed.bookings.map((b) => Object.assign({}, b, { _dirty: true }));
+            App.state.bookings = this._mergeBookings(App.state.bookings, marked);
             App.storage.saveJSON(App.KEYS.bookings, App.state.bookings);
             if (window.App && App.cloud && App.cloud.enabled() && App.cloud.isAdminSignedIn && App.cloud.isAdminSignedIn()) {
               for (const b of App.state.bookings) {
-                await this._pushBookingCloud(b);
+                if (b._dirty) await this._pushBookingCloud(b);
               }
             }
           }
