@@ -74,6 +74,8 @@ App.cloud = (() => {
       images: safeImgs,
       imagesDropped: safeImgs.length < rawImgs.length,
       samplePending: Boolean(booking.samplePending ?? safeImgs.length === 0),
+      sampleUpdatedAt: booking.sampleUpdatedAt ? String(booking.sampleUpdatedAt) : '',
+      sampleChangeCount: Number(booking.sampleChangeCount) || 0,
       status: String(booking.status || 'waiting'),
       quote: booking.quote && typeof booking.quote === 'object' ? booking.quote : null,
       createdAt: String(booking.createdAt || nowIso),
@@ -258,6 +260,7 @@ App.cloud = (() => {
       if (status !== 'cancelled') {
         rows.push({
           id: d.id,
+          bookingId: String(data.bookingId || ''),
           date: normalizeDateStr(data.date || fallbackDate),
           time: normalizeTimeStr(data.time || ''),
           status
