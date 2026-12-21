@@ -454,11 +454,12 @@ App.admin = {
     document.getElementById('setBankCode').value = s.bankCode || 'BIDV';
     document.getElementById('setBankNo').value = s.bankNo || '';
     document.getElementById('setBankOwner').value = s.bankOwner || '';
-    document.getElementById('setPin').value = s.pin || '11012003';
+    document.getElementById('setPin').value = s.pin || '1234';
   },
 
   renderPresetsTable() {
     const wrap = document.getElementById('presetListWrap');
+    if (!wrap) return;
     if (!App.state.presets.length) {
       wrap.innerHTML = '<div class="muted">Chưa có dịch vụ mẫu</div>';
       return;
@@ -480,9 +481,25 @@ App.admin = {
     `;
   },
 
+  _syncAuthModalMode(isCloud) {
+    const emailField = document.getElementById('adminEmailField');
+    const labelEl = document.getElementById('pinInputLabel');
+    const inputEl = document.getElementById('pinInput');
+    const submitBtn = document.getElementById('btnSubmitPinModal');
+
+    if (emailField) emailField.classList.toggle('hidden', !isCloud);
+    if (labelEl) labelEl.textContent = isCloud ? 'Mật khẩu' : 'Mã PIN';
+    if (inputEl) {
+      inputEl.type = 'password';
+      inputEl.placeholder = isCloud ? 'Nhập mật khẩu Firebase Auth' : '••••';
+    }
+    if (submitBtn) submitBtn.textContent = isCloud ? 'Đăng nhập' : 'Mở';
+  },
+
   async openPinModal() {
     this._bindCloudAuthListener();
-    if (window.App && App.cloud && App.cloud.enabled()) {
+    const isCloud = Boolean(window.App && App.cloud && App.cloud.enabled());
+    if (isCloud) {
       const user = await App.cloud.waitForAuthReady().catch(() => null);
       if (user) {
         this.showView('orders');
@@ -492,14 +509,20 @@ App.admin = {
       this.showView('orders');
       return;
     }
+    this._syncAuthModalMode(isCloud);
     const errEl = document.getElementById('pinError');
+    const emailEl = document.getElementById('adminEmailInput');
     const inputEl = document.getElementById('pinInput');
     const modalEl = document.getElementById('pinModal');
     if (!modalEl) return;
     if (errEl) errEl.textContent = '';
+    if (emailEl && !emailEl.value) emailEl.value = this._defaultAdminEmail;
     if (inputEl) inputEl.value = '';
     modalEl.classList.add('open');
-    setTimeout(() => { if (inputEl) inputEl.focus(); }, 80);
+    setTimeout(() => {
+      if (isCloud && emailEl) emailEl.focus();
+      else if (inputEl) inputEl.focus();
+    }, 80);
   },
 
   bindEvents() {
@@ -519,17 +542,23 @@ App.admin = {
 
     document.getElementById('pinForm').addEventListener('submit', async (e) => {
       e.preventDefault();
-      const rawInput = document.getElementById('pinInput').value.trim();
+      const emailEl = document.getElementById('adminEmailInput');
+      const passEl = document.getElementById('pinInput');
+      const rawInput = (passEl && passEl.value ? passEl.value : '').trim();
       const errEl = document.getElementById('pinError');
-      const expectedPin = String((App.state.settings && App.state.settings.pin) || '11012003');
+      const expectedPin = String((App.state.settings && App.state.settings.pin) || '1234');
 
       if (window.App && App.cloud && App.cloud.enabled()) {
-        let email = this._defaultAdminEmail;
+        let email = (emailEl && emailEl.value ? emailEl.value : this._defaultAdminEmail).trim();
         let password = rawInput;
-        if (rawInput.includes('|')) {
+        if (!emailEl && rawInput.includes('|')) {
           const parts = rawInput.split('|');
           email = parts[0].trim();
           password = parts.slice(1).join('|').trim();
+        }
+        if (!email || !password) {
+          if (errEl) errEl.textContent = 'Nhập đầy đủ email và mật khẩu quản lý';
+          return;
         }
         const ok = await App.cloud.signInAdmin(email, password);
         if (ok) {
@@ -538,8 +567,10 @@ App.admin = {
           App.utils.showToast('Đã đăng nhập quản lý');
           return;
         }
+        const lastErr = App.cloud.getLastError && App.cloud.getLastError();
+        const code = lastErr && lastErr.code ? ` (${lastErr.code})` : '';
         if (errEl) {
-          errEl.textContent = 'Sai tài khoản/mật khẩu Firebase Auth — thử lại';
+          errEl.textContent = `Sai tài khoản/mật khẩu Firebase Auth${code} — thử lại`;
         }
         return;
       }
@@ -794,7 +825,7 @@ App.admin = {
         bankCode: document.getElementById('setBankCode').value.trim().toUpperCase() || 'BIDV',
         bankNo: App.utils.digitsOnly(document.getElementById('setBankNo').value),
         bankOwner: App.utils.stripAccents(document.getElementById('setBankOwner').value).toUpperCase(),
-        pin: document.getElementById('setPin').value.trim() || '11012003'
+        pin: document.getElementById('setPin').value.trim() || '1234'
       };
       if (App.storage.saveJSON(App.KEYS.settings, App.state.settings)) {
         App.customer.applyBranding();

@@ -295,7 +295,7 @@ App.pricing = {
     return lines.join('\n');
   },
 
-  saveToOrder() {
+  async saveToOrder() {
     const payload = this.buildPayload();
     if (payload.total <= 0 && payload.deposit <= 0) {
       return App.utils.showToast('Chưa có số tiền hoặc tiền cọc để lưu');
@@ -312,6 +312,8 @@ App.pricing = {
     }
 
     b.quote = payload;
+    b.updatedAt = payload.updatedAt;
+    b._dirty = true;
     if (payload.isDepositOnly) {
       if (b.status === 'waiting' || b.status === 'quoted') b.status = 'deposited';
     } else {
@@ -319,6 +321,9 @@ App.pricing = {
     }
 
     if (App.storage.saveJSON(App.KEYS.bookings, App.state.bookings)) {
+      if (App.admin && typeof App.admin._pushBookingCloud === 'function') {
+        await App.admin._pushBookingCloud(b).catch(() => {});
+      }
       this.populateOrderSelect();
       App.utils.showToast(
         payload.isDepositOnly
@@ -393,13 +398,19 @@ App.pricing = {
     document.getElementById('quoteOrderSelect').addEventListener('change', (e) => this.loadOrder(e.target.value));
     document.getElementById('btnResetQuote').addEventListener('click', () => this.resetFields(true));
 
-    document.getElementById('quoteCustomerMeta').addEventListener('click', (e) => {
+    document.getElementById('quoteCustomerMeta').addEventListener('click', async (e) => {
       const rmBtn = e.target.closest('[data-meta-rm-img]');
       if (!rmBtn) return;
       e.stopPropagation();
       const b = App.state.bookings.find((x) => x.id === App.state.quoteOrderId);
       if (!b) return;
       if (App.storage.removeBookingImage(b, Number(rmBtn.dataset.metaRmImg))) {
+        b.updatedAt = new Date().toISOString();
+        b._dirty = true;
+        App.storage.saveJSON(App.KEYS.bookings, App.state.bookings);
+        if (App.admin && typeof App.admin._pushBookingCloud === 'function') {
+          await App.admin._pushBookingCloud(b).catch(() => {});
+        }
         this.renderCustomerMeta();
       }
     });
@@ -411,6 +422,12 @@ App.pricing = {
       const snapshot = Array.prototype.slice.call(e.target.files || []);
       try {
         if (b && await App.storage.updateBookingImages(b, mode, snapshot)) {
+          b.updatedAt = new Date().toISOString();
+          b._dirty = true;
+          App.storage.saveJSON(App.KEYS.bookings, App.state.bookings);
+          if (App.admin && typeof App.admin._pushBookingCloud === 'function') {
+            await App.admin._pushBookingCloud(b).catch(() => {});
+          }
           this.renderCustomerMeta();
         }
       } finally {

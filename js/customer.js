@@ -1,4 +1,7 @@
 App.customer = {
+  _slotsUnsub: null,
+  _slotsDate: '',
+
   applyBranding() {
     const s = App.state.settings || App.DEFAULT_SETTINGS;
     const phoneClean = App.utils.cleanPhoneForLink(s.phone);
@@ -48,9 +51,20 @@ App.customer = {
 
   getActiveBookingsForDate(dateStr) {
     if (!dateStr) return [];
-    return (App.state.bookings || []).filter(
+    const localRows = (App.state.bookings || []).filter(
       (b) => b && b.date === dateStr && b.status !== 'cancelled'
     );
+    const cloudSlots = Array.isArray(App.state.publicSlotsByDate) ? App.state.publicSlotsByDate : [];
+    const matchedCloud = cloudSlots.filter((s) => s && s.date === dateStr && s.status !== 'cancelled');
+    if (!matchedCloud.length) return localRows;
+
+    const map = new Map();
+    localRows.forEach((b) => map.set(String(b.id || `${b.date}_${b.time}`), b));
+    matchedCloud.forEach((s) => {
+      const key = String(s.bookingId || s.id || `${s.date}_${s.time}`);
+      if (!map.has(key)) map.set(key, { id: key, date: s.date, time: s.time, status: s.status || 'booked' });
+    });
+    return Array.from(map.values());
   },
 
   getBookedTimesForDate(dateStr) {
@@ -80,12 +94,37 @@ App.customer = {
     return 'Hơi đông';
   },
 
+  subscribeSlotsForDate(dateStr) {
+    if (!dateStr || !window.App || !App.cloud || !App.cloud.enabled()) return;
+    if (this._slotsUnsub && this._slotsDate === dateStr) return;
+    if (this._slotsUnsub) {
+      try { this._slotsUnsub(); } catch (_) {}
+      this._slotsUnsub = null;
+    }
+    this._slotsDate = dateStr;
+    App.cloud.pullPublicSlotsByDate(dateStr).then((rows) => {
+      if (this._slotsDate !== dateStr) return;
+      App.state.publicSlotsByDate = rows || [];
+      this.renderTimeSlots();
+    }).catch(() => {});
+
+    if (App.cloud.subscribePublicSlotsByDate) {
+      this._slotsUnsub = App.cloud.subscribePublicSlotsByDate(dateStr, (rows) => {
+        if (this._slotsDate !== dateStr) return;
+        App.state.publicSlotsByDate = rows || [];
+        this.renderTimeSlots();
+      });
+    }
+  },
+
   renderTimeSlots() {
     const grid = document.getElementById('timeSlotsGrid');
     const summaryEl = document.getElementById('custBookedSummary');
     const dateInput = document.getElementById('custDate');
     const customTime = document.getElementById('custCustomTime');
     const selectedDate = dateInput ? dateInput.value : App.utils.todayISO(0);
+    this.subscribeSlotsForDate(selectedDate);
+
     const dayBookings = this.getActiveBookingsForDate(selectedDate);
     const loads = this.getSessionLoad(dayBookings);
 
@@ -313,7 +352,7 @@ App.customer = {
       this.renderThumbs();
     });
 
-    document.getElementById('bookingForm').addEventListener('submit', (e) => {
+    document.getElementById('bookingForm').addEventListener('submit', async (e) => {
       e.preventDefault();
       const name = document.getElementById('custName').value.trim();
       const phone = document.getElementById('custPhone').value.trim();
@@ -325,6 +364,7 @@ App.customer = {
       if (!name || !phone) return App.utils.showToast('Nhập họ tên và SĐT');
       if (!date) return App.utils.showToast('Chọn ngày hẹn');
 
+      const nowIso = new Date().toISOString();
       const imgs = App.state.customerImages.slice();
       const booking = {
         id: 'bk_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
@@ -338,7 +378,9 @@ App.customer = {
         samplePending: imgs.length === 0,
         status: 'waiting',
         quote: null,
-        createdAt: new Date().toISOString()
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        _dirty: true
       };
 
       App.state.bookings.unshift(booking);
@@ -347,7 +389,9 @@ App.customer = {
         return;
       }
       if (App.cloud && App.cloud.enabled()) {
-        App.cloud.upsertBooking(booking).catch(() => {});
+        const ok = await App.cloud.upsertBooking(booking).catch(() => false);
+        booking._dirty = !ok;
+        App.storage.saveJSON(App.KEYS.bookings, App.state.bookings);
       }
       this.renderTimeSlots();
       this.showConfirmation(booking);
@@ -360,6 +404,11 @@ App.customer = {
     });
 
     document.getElementById('btnNewBooking').addEventListener('click', () => {
+      App.state.customerImages = [];
+      this.renderThumbs();
+      document.getElementById('bookingForm').reset();
+      document.getElementById('custDate').value = App.utils.todayISO(0);
+      this.syncQuickDateButtons();
       document.getElementById('bookingConfirmCard').classList.add('hidden');
       document.getElementById('bookingFormCard').classList.remove('hidden');
       this.renderTimeSlots();
