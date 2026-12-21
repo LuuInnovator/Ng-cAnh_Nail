@@ -1,0 +1,25 @@
+# Môi trường & bí mật
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*secret*
+
+# Dữ liệu khách hàng, sao lưu & DB
+nail-backup-*.json
+*backup*.json
+backups/
+exports/
+*.db
+*.sqlite
+*.sqlite3
+*.sql
+
+# File hệ thống & công cụ
+node_modules/
+.DS_Store
+Thumbs.db
+*.log
+.vscode/
+.idea/
