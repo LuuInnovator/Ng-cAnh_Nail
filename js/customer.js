@@ -3,6 +3,8 @@ App.customer = {
   _slotsDate: '',
   _submitting: false,
   _slotsLoadError: false,
+  _pendingBooking: null,
+  _depositProofDataUrl: '',
 
   getDefaultDeposit() {
     const s = App.state.settings || App.DEFAULT_SETTINGS || {};
@@ -293,6 +295,181 @@ App.customer = {
     }
   },
 
+  // --- BƯỚC 2: MODAL THANH TOÁN CỌC TRƯỚC KHI GỬI ĐƠN ---
+  closeDepositModal() {
+    const modal = document.getElementById('depositPaymentModal');
+    if (modal) modal.remove();
+    this._pendingBooking = null;
+    this._depositProofDataUrl = '';
+  },
+
+  openDepositModal(booking) {
+    this.closeDepositModal();
+    this._pendingBooking = booking;
+    this._depositProofDataUrl = '';
+
+    const s = App.state.settings || App.DEFAULT_SETTINGS || {};
+    const deposit = this.getDepositAmount(booking);
+    const qrSrc = s.qrUrl || s.qrImage || '';
+    const bankName = s.bankName || '';
+    const bankAccount = s.bankAccount || '';
+    const bankOwner = s.bankOwner || '';
+    const phone = s.phone || '';
+
+    const modal = document.createElement('div');
+    modal.id = 'depositPaymentModal';
+    modal.style.cssText = 'position:fixed;inset:0;z-index:9999;background:rgba(32,20,17,.62);display:flex;align-items:center;justify-content:center;padding:14px;overflow-y:auto;';
+
+    const qrBlock = qrSrc
+      ? `<div style="text-align:center;margin:10px 0;"><img src="${App.utils.escapeHtml(qrSrc)}" alt="Mã QR chuyển khoản cọc" style="max-width:210px;width:100%;border-radius:12px;border:1px solid #eadfd9;background:#fff;padding:6px;" /></div>`
+      : '';
+
+    const bankDetails = [];
+    if (bankName) bankDetails.push(`Ngân hàng: <strong>${App.utils.escapeHtml(bankName)}</strong>`);
+    if (bankAccount) bankDetails.push(`STK: <strong>${App.utils.escapeHtml(bankAccount)}</strong>`);
+    if (bankOwner) bankDetails.push(`Chủ TK: <strong>${App.utils.escapeHtml(bankOwner)}</strong>`);
+    if (!bankDetails.length && phone) {
+      bankDetails.push(`Liên hệ Zalo/SĐT để lấy STK/QR: <strong>${App.utils.escapeHtml(phone)}</strong>`);
+    }
+
+    modal.innerHTML = `
+      <div style="width:100%;max-width:440px;background:#fff;border-radius:18px;padding:18px;box-shadow:0 16px 40px rgba(0,0,0,.22);color:#3d2b26;font-family:inherit;max-height:92vh;overflow-y:auto;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
+          <h3 style="margin:0;font-size:18px;">Đặt cọc để gửi đơn</h3>
+          <button type="button" id="btnCloseDepositModal" style="border:none;background:#f3ece8;color:#5f3f36;width:30px;height:30px;border-radius:50%;font-size:18px;cursor:pointer;">×</button>
+        </div>
+
+        <div style="padding:10px 12px;border-radius:12px;background:#faf4f0;font-size:13.5px;line-height:1.55;">
+          <div>Mã đơn: <strong>${App.utils.escapeHtml(booking.code)}</strong></div>
+          <div>Số tiền cọc: <strong style="color:#a64438;font-size:16px;">${App.utils.escapeHtml(this.formatMoney(deposit))}</strong></div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:2px;">
+            <span>Nội dung CK: <strong>${App.utils.escapeHtml(booking.code)}</strong></span>
+            <button type="button" id="btnCopyDepositCode" style="border:1px solid #d9c5bc;background:#fff;color:#5f3f36;padding:3px 8px;border-radius:8px;font-size:12px;cursor:pointer;">Copy mã</button>
+          </div>
+          ${bankDetails.length ? `<div style="margin-top:6px;padding-top:6px;border-top:1px dashed #e2d4cc;">${bankDetails.join('<br>')}</div>` : ''}
+        </div>
+
+        ${qrBlock}
+
+        <div style="margin:12px 0;padding:11px 12px;border-radius:12px;background:#fff1f0;border:1px solid #ffa39e;color:#820014;font-size:13px;line-height:1.5;">
+          <strong>⚠️ Cảnh báo quan trọng:</strong><br>
+          Tiền cọc sẽ được trừ thẳng vào hóa đơn khi làm. <strong>Nếu không đến đúng hẹn, lịch sẽ bị hủy và không được hoàn tiền cọc.</strong>
+        </div>
+
+        <div style="margin-bottom:12px;">
+          <label style="display:block;font-size:13px;font-weight:600;margin-bottom:6px;">Ảnh chụp bill chuyển khoản (không bắt buộc):</label>
+          <input type="file" id="depositProofInput" accept="image/*" style="width:100%;font-size:13px;" />
+          <div id="depositProofPreview" style="margin-top:8px;"></div>
+        </div>
+
+        <label style="display:flex;align-items:flex-start;gap:8px;font-size:13px;line-height:1.45;margin-bottom:14px;cursor:pointer;">
+          <input type="checkbox" id="depositAgreeCheck" style="margin-top:3px;width:16px;height:16px;flex-shrink:0;" />
+          <span>Tôi đã chuyển khoản cọc <strong>${App.utils.escapeHtml(this.formatMoney(deposit))}</strong> và đồng ý nếu không đến sẽ bị hủy lịch, không hoàn tiền cọc.</span>
+        </label>
+
+        <div style="display:flex;gap:10px;">
+          <button type="button" id="btnCancelDeposit" style="flex:1;padding:11px 12px;border-radius:12px;border:1px solid #dfd2cb;background:#fff;color:#5f3f36;font-weight:600;cursor:pointer;">Quay lại</button>
+          <button type="button" id="btnConfirmDepositSend" disabled style="flex:1.6;padding:11px 12px;border-radius:12px;border:none;background:#a66c5f;color:#fff;font-weight:700;cursor:pointer;opacity:0.55;">Xác nhận &amp; Gửi đơn</button>
+        </div>
+      </div>
+    `;
+
+    document.body.appendChild(modal);
+
+    const agreeCheck = document.getElementById('depositAgreeCheck');
+    const sendBtn = document.getElementById('btnConfirmDepositSend');
+    const proofInput = document.getElementById('depositProofInput');
+    const proofPreview = document.getElementById('depositProofPreview');
+
+    document.getElementById('btnCloseDepositModal').addEventListener('click', () => this.closeDepositModal());
+    document.getElementById('btnCancelDeposit').addEventListener('click', () => this.closeDepositModal());
+    document.getElementById('btnCopyDepositCode').addEventListener('click', () => {
+      App.utils.copyText(booking.code, 'Đã copy mã chuyển khoản');
+    });
+
+    agreeCheck.addEventListener('change', () => {
+      sendBtn.disabled = !agreeCheck.checked;
+      sendBtn.style.opacity = agreeCheck.checked ? '1' : '0.55';
+    });
+
+    proofInput.addEventListener('change', async (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (!file) {
+        this._depositProofDataUrl = '';
+        proofPreview.innerHTML = '';
+        return;
+      }
+      if (!App.utils.isImageFile(file)) {
+        App.utils.showToast('Vui lòng chọn file ảnh bill');
+        e.target.value = '';
+        return;
+      }
+      try {
+        const dataUrl = await App.storage.compressImage(file);
+        this._depositProofDataUrl = dataUrl;
+        proofPreview.innerHTML = `<img src="${dataUrl}" alt="Bill chuyển khoản" style="max-height:110px;border-radius:8px;border:1px solid #eadfd9;" />`;
+      } catch (_) {
+        App.utils.showToast('Không đọc được ảnh bill');
+      }
+    });
+
+    sendBtn.addEventListener('click', async () => {
+      if (!agreeCheck.checked || this._submitting) return;
+      const bk = this._pendingBooking;
+      if (!bk) return;
+
+      const proof = this._depositProofDataUrl;
+      if (proof && bk.images.length < 4) {
+        bk.images.push(proof);
+        bk.note = bk.note ? `${bk.note} (Kèm ảnh bill cọc)` : 'Kèm ảnh bill cọc';
+      }
+      bk.depositPaidClaim = true;
+      bk.depositClaimedAt = new Date().toISOString();
+
+      await this.submitBookingToCloud(bk, sendBtn);
+    });
+  },
+
+  async submitBookingToCloud(booking, triggerBtn) {
+    if (this._submitting) return;
+    this._submitting = true;
+    const originalText = triggerBtn ? triggerBtn.textContent : 'Xác nhận & Gửi đơn';
+    if (triggerBtn) {
+      triggerBtn.disabled = true;
+      triggerBtn.textContent = 'Đang gửi đơn...';
+    }
+
+    try {
+      App.state.bookings.unshift(booking);
+      if (!App.storage.saveJSON(App.KEYS.bookings, App.state.bookings)) {
+        App.state.bookings.shift();
+        return;
+      }
+
+      let cloudOk = false;
+      if (App.cloud && App.cloud.enabled()) {
+        cloudOk = await App.cloud.upsertBooking(booking).catch(() => false);
+        booking._dirty = !cloudOk;
+        App.storage.saveJSON(App.KEYS.bookings, App.state.bookings);
+      }
+
+      this.closeDepositModal();
+      this.renderTimeSlots();
+      this.showConfirmation(booking);
+      if (App.cloud && App.cloud.enabled() && !cloudOk) {
+        App.utils.showToast('Chưa gửi được lên cloud — hãy copy tin nhắn gửi Zalo tiệm');
+      } else {
+        App.utils.showToast('Đã gửi đơn chờ tiệm xác nhận cọc');
+      }
+    } finally {
+      this._submitting = false;
+      if (triggerBtn) {
+        triggerBtn.disabled = false;
+        triggerBtn.textContent = originalText;
+      }
+    }
+  },
+
   buildZaloMessage(b) {
     const deposit = this.getDepositAmount(b);
     const lines = [
@@ -304,7 +481,7 @@ App.customer = {
     ];
     if (b.note) lines.push(`Ghi chú: ${b.note}`);
     if (b.images.length) {
-      lines.push(`Kèm ${b.images.length} ảnh mẫu.`);
+      lines.push(`Kèm ${b.images.length} ảnh mẫu/bill.`);
     } else {
       lines.push('Mẫu nail: Gửi sau qua Zalo.');
     }
@@ -333,7 +510,7 @@ App.customer = {
     box.id = 'confirmDepositWarningBox';
     box.style.cssText = 'margin:14px 0;padding:12px 14px;border-radius:12px;background:#fff1f0;border:1px solid #ffa39e;color:#820014;font-size:13.5px;line-height:1.5;';
     box.innerHTML = `
-      <div style="font-weight:700;margin-bottom:4px;">⚠️ Lưu ý tiền cọc giữ lịch: ${App.utils.escapeHtml(this.formatMoney(deposit))}</div>
+      <div style="font-weight:700;margin-bottom:4px;">⚠️ Tiền cọc giữ lịch: ${App.utils.escapeHtml(this.formatMoney(deposit))}</div>
       <div>Nội dung chuyển khoản: <strong>${App.utils.escapeHtml(b.code)}</strong></div>
       <div style="margin-top:4px;">Tiền cọc được trừ thẳng vào hóa đơn khi làm. <strong>Nếu khách không đến đúng hẹn, lịch sẽ bị hủy và không được hoàn lại tiền cọc.</strong></div>
     `;
@@ -357,7 +534,7 @@ App.customer = {
       ['Khách hàng', b.name],
       ['SĐT / Zalo', b.phone],
       ['Lịch hẹn', `${b.time} • ${App.utils.formatDateVN(b.date)}`],
-      ['Ảnh mẫu', b.images.length ? `${b.images.length} ảnh` : 'Gửi sau qua Zalo']
+      ['Ảnh đính kèm', b.images.length ? `${b.images.length} ảnh` : 'Gửi sau qua Zalo']
     ];
     if (deposit > 0) rows.push(['Tiền cọc giữ chỗ', this.formatMoney(deposit)]);
     if (b.note) rows.push(['Ghi chú', b.note]);
@@ -379,7 +556,7 @@ App.customer = {
     this.showDepositWarningBox(b);
 
     document.getElementById('confirmThumbs').innerHTML = b.images
-      .map((src, i) => `<div class="thumb-item"><img src="${src}" alt="Mẫu ${i + 1}" data-zoom-src="${src}" /></div>`)
+      .map((src, i) => `<div class="thumb-item"><img src="${src}" alt="Ảnh ${i + 1}" data-zoom-src="${src}" /></div>`)
       .join('');
 
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -486,63 +663,35 @@ App.customer = {
       if (!name || !phone) return App.utils.showToast('Nhập họ tên và SĐT');
       if (!date) return App.utils.showToast('Chọn ngày hẹn');
 
+      const nowIso = new Date().toISOString();
+      const imgs = App.state.customerImages.slice();
+      const defaultDeposit = this.getDefaultDeposit();
+      const booking = {
+        id: 'bk_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+        code: App.utils.genBookingCode(date),
+        name,
+        phone,
+        date,
+        time,
+        note,
+        images: imgs,
+        samplePending: imgs.length === 0,
+        status: 'waiting',
+        deposit: defaultDeposit,
+        quote: null,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        _dirty: true
+      };
+
+      // Nếu có tiền cọc -> bắt buộc qua bước chuyển khoản cọc trước khi gửi đơn
+      if (defaultDeposit > 0) {
+        this.openDepositModal(booking);
+        return;
+      }
+
       const submitBtn = e.target.querySelector('button[type="submit"]');
-      const originalText = submitBtn ? submitBtn.textContent : 'Đặt lịch giữ chỗ';
-      this._submitting = true;
-      if (submitBtn) {
-        submitBtn.disabled = true;
-        submitBtn.textContent = 'Đang gửi lịch...';
-      }
-
-      try {
-        const nowIso = new Date().toISOString();
-        const imgs = App.state.customerImages.slice();
-        const defaultDeposit = this.getDefaultDeposit();
-        const booking = {
-          id: 'bk_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
-          code: App.utils.genBookingCode(date),
-          name,
-          phone,
-          date,
-          time,
-          note,
-          images: imgs,
-          samplePending: imgs.length === 0,
-          status: 'waiting',
-          deposit: defaultDeposit,
-          quote: null,
-          createdAt: nowIso,
-          updatedAt: nowIso,
-          _dirty: true
-        };
-
-        App.state.bookings.unshift(booking);
-        if (!App.storage.saveJSON(App.KEYS.bookings, App.state.bookings)) {
-          App.state.bookings.shift();
-          return;
-        }
-
-        let cloudOk = false;
-        if (App.cloud && App.cloud.enabled()) {
-          cloudOk = await App.cloud.upsertBooking(booking).catch(() => false);
-          booking._dirty = !cloudOk;
-          App.storage.saveJSON(App.KEYS.bookings, App.state.bookings);
-        }
-
-        this.renderTimeSlots();
-        this.showConfirmation(booking);
-        if (App.cloud && App.cloud.enabled() && !cloudOk) {
-          App.utils.showToast('Chưa gửi được lên cloud — hãy copy tin nhắn gửi Zalo tiệm');
-        } else {
-          App.utils.showToast('Đặt lịch thành công');
-        }
-      } finally {
-        this._submitting = false;
-        if (submitBtn) {
-          submitBtn.disabled = false;
-          submitBtn.textContent = originalText;
-        }
-      }
+      await this.submitBookingToCloud(booking, submitBtn);
     });
 
     document.getElementById('btnCopyCustomerZalo').addEventListener('click', () => {

@@ -15,8 +15,10 @@ App.DEFAULT_SETTINGS = {
   address: '',
   warranty: 'Bảo hành móng 7 ngày',
   bankCode: 'BIDV',
-  bankNo: '',
-  bankOwner: '',
+  bankNo: '',          // Điền số tài khoản ngân hàng
+  bankOwner: '',       // Điền tên chủ tài khoản (IN HOA, không dấu)
+  defaultDeposit: 50000, // Mức cọc mặc định (đổi thành 0 nếu muốn tắt bước cọc)
+  qrImage: '',         // (Tùy chọn) Đường dẫn ảnh QR tĩnh nếu không dùng VietQR động
   pin: '1234'
 };
 
