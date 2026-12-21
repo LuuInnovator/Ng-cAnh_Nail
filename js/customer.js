@@ -46,55 +46,95 @@ App.customer = {
     }
   },
 
+  getActiveBookingsForDate(dateStr) {
+    if (!dateStr) return [];
+    return (App.state.bookings || []).filter(
+      (b) => b && b.date === dateStr && b.status !== 'cancelled'
+    );
+  },
+
   getBookedTimesForDate(dateStr) {
     const set = new Set();
-    if (!dateStr) return set;
-    (App.state.bookings || []).forEach((b) => {
-      if (b && b.date === dateStr && b.status !== 'cancelled' && b.time) {
-        set.add(String(b.time).trim());
-      }
+    this.getActiveBookingsForDate(dateStr).forEach((b) => {
+      if (b.time) set.add(String(b.time).trim());
     });
     return set;
+  },
+
+  getSessionLoad(bookings) {
+    const loads = { morning: 0, afternoon: 0, evening: 0 };
+    bookings.forEach((b) => {
+      const t = String(b.time || '');
+      const hour = parseInt(t.split(':')[0], 10);
+      if (Number.isNaN(hour)) return;
+      if (hour < 12) loads.morning++;
+      else if (hour < 17) loads.afternoon++;
+      else loads.evening++;
+    });
+    return loads;
+  },
+
+  loadLabel(count) {
+    if (count === 0) return 'Còn nhiều chỗ';
+    if (count <= 2) return 'Còn chỗ';
+    return 'Hơi đông';
   },
 
   renderTimeSlots() {
     const grid = document.getElementById('timeSlotsGrid');
     const summaryEl = document.getElementById('custBookedSummary');
     const dateInput = document.getElementById('custDate');
+    const customTime = document.getElementById('custCustomTime');
     const selectedDate = dateInput ? dateInput.value : App.utils.todayISO(0);
-    const bookedSet = this.getBookedTimesForDate(selectedDate);
+    const dayBookings = this.getActiveBookingsForDate(selectedDate);
+    const loads = this.getSessionLoad(dayBookings);
 
-    if (bookedSet.has(App.state.selectedSlot)) {
-      App.state.selectedSlot = '';
-    }
+    const sessions = [
+      { key: 'morning', label: 'Buổi sáng', range: 'Trước 12:00', defaultTime: '09:30', count: loads.morning },
+      { key: 'afternoon', label: 'Buổi chiều', range: '12:00 – 17:00', defaultTime: '14:00', count: loads.afternoon },
+      { key: 'evening', label: 'Buổi tối', range: 'Sau 17:00', defaultTime: '18:30', count: loads.evening }
+    ];
 
     if (grid) {
-      grid.innerHTML = App.TIME_SLOTS.map((slot) => {
-        const isBooked = bookedSet.has(slot);
-        const isActive = !isBooked && App.state.selectedSlot === slot;
+      grid.className = 'slots-grid sessions-grid';
+      grid.innerHTML = sessions.map((s) => {
+        const isActive = App.state.selectedSession === s.key;
         return `
           <button
             type="button"
-            class="slot-btn ${isActive ? 'active' : ''} ${isBooked ? 'is-booked' : ''}"
-            data-slot="${slot}"
-            ${isBooked ? 'disabled aria-disabled="true"' : ''}
+            class="session-card ${isActive ? 'active' : ''}"
+            data-session="${s.key}"
+            data-default-time="${s.defaultTime}"
           >
-            <span>${slot}</span>
-            ${isBooked ? '<small class="slot-tag">Đã đặt</small>' : ''}
+            <div class="session-title">${s.label}</div>
+            <div class="session-range">${s.range}</div>
+            <div class="session-load">${this.loadLabel(s.count)} (${s.count} lịch)</div>
           </button>
         `;
       }).join('');
     }
 
+    if (customTime) {
+      customTime.classList.remove('custom-time');
+      customTime.classList.add('session-time-input');
+      if (!customTime.value && App.state.selectedSlot) {
+        customTime.value = App.state.selectedSlot;
+      }
+    }
+
     if (summaryEl) {
-      const bookedList = Array.from(bookedSet).sort();
-      if (!bookedList.length) {
-        summaryEl.innerHTML = `<span class="muted">Ngày <strong>${App.utils.escapeHtml(App.utils.formatDateVN(selectedDate))}</strong>: tất cả khung giờ đang trống.</span>`;
+      const dateVN = App.utils.formatDateVN(selectedDate);
+      if (!dayBookings.length) {
+        summaryEl.innerHTML = `Ngày <strong>${App.utils.escapeHtml(dateVN)}</strong>: hiện chưa có lịch nhận, bạn chọn giờ mong muốn bên dưới nhé.`;
       } else {
+        const times = dayBookings
+          .map((b) => String(b.time || '').trim())
+          .filter(Boolean)
+          .sort();
         summaryEl.innerHTML = `
-          <div class="booked-summary-title">Ngày ${App.utils.escapeHtml(App.utils.formatDateVN(selectedDate))} đã đặt (${bookedList.length} khung giờ):</div>
+          <div class="booked-summary-title">Ngày ${App.utils.escapeHtml(dateVN)} đã nhận ${dayBookings.length} lịch (tiệm tự sắp xếp khoảng cách làm móng):</div>
           <div class="booked-summary-chips">
-            ${bookedList.map((t) => `<span class="booked-time-pill">${App.utils.escapeHtml(t)}</span>`).join('')}
+            ${times.map((t) => `<span class="booked-time-pill">${App.utils.escapeHtml(t)}</span>`).join('')}
           </div>
         `;
       }
@@ -218,17 +258,20 @@ App.customer = {
     });
 
     document.getElementById('timeSlotsGrid').addEventListener('click', (e) => {
-      const btn = e.target.closest('[data-slot]');
-      if (!btn || btn.disabled || btn.classList.contains('is-booked')) return;
-      App.state.selectedSlot = btn.dataset.slot;
-      document.getElementById('custCustomTime').value = '';
+      const card = e.target.closest('[data-session]');
+      if (!card) return;
+      App.state.selectedSession = card.dataset.session;
+      const customTime = document.getElementById('custCustomTime');
+      if (customTime && !customTime.value) {
+        customTime.value = card.dataset.defaultTime || '14:00';
+      }
+      App.state.selectedSlot = (customTime && customTime.value) || card.dataset.defaultTime || '14:00';
       this.renderTimeSlots();
     });
 
     document.getElementById('custCustomTime').addEventListener('input', (e) => {
       if (!e.target.value) return;
       App.state.selectedSlot = e.target.value;
-      document.querySelectorAll('.slot-btn').forEach((b) => b.classList.remove('active'));
     });
 
     const uploadZone = document.getElementById('uploadZone');
@@ -275,16 +318,12 @@ App.customer = {
       const name = document.getElementById('custName').value.trim();
       const phone = document.getElementById('custPhone').value.trim();
       const date = document.getElementById('custDate').value;
-      const time = document.getElementById('custCustomTime').value || App.state.selectedSlot;
+      const customVal = document.getElementById('custCustomTime').value;
+      const time = customVal || App.state.selectedSlot || '14:00';
       const note = document.getElementById('custNote').value.trim();
 
       if (!name || !phone) return App.utils.showToast('Nhập họ tên và SĐT');
-      if (!date || !time) return App.utils.showToast('Chọn ngày và giờ hẹn');
-
-      const bookedSet = this.getBookedTimesForDate(date);
-      if (bookedSet.has(String(time).trim())) {
-        return App.utils.showToast(`Khung giờ ${time} ngày ${App.utils.formatDateVN(date)} đã có khách đặt, vui lòng chọn giờ khác`);
-      }
+      if (!date) return App.utils.showToast('Chọn ngày hẹn');
 
       const imgs = App.state.customerImages.slice();
       const booking = {
@@ -306,6 +345,9 @@ App.customer = {
       if (!App.storage.saveJSON(App.KEYS.bookings, App.state.bookings)) {
         App.state.bookings.shift();
         return;
+      }
+      if (App.cloud && App.cloud.enabled()) {
+        App.cloud.upsertBooking(booking).catch(() => {});
       }
       this.renderTimeSlots();
       this.showConfirmation(booking);
