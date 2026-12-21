@@ -6,6 +6,10 @@
 *.pem
 *secret*
 
+# Firebase config (giữ file mẫu, bỏ qua bản local/ghi đè)
+js/firebase-config.local.js
+!js/firebase-config.example.js
+
 # Dữ liệu khách hàng, sao lưu & DB
 nail-backup-*.json
 *backup*.json
