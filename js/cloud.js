@@ -219,31 +219,37 @@ App.cloud = (() => {
     return `${cleanDate}_${cleanTime}_${cleanId}`;
   }
 
+  // Hàm nội bộ ghi trực tiếp vào collection slots (KHÔNG gọi enqueueWrite để tránh deadlock)
+  async function writeSlotMirrorDirect(sdk, booking) {
+    const date = normalizeDateStr(booking && booking.date);
+    const time = normalizeTimeStr(booking && booking.time);
+    if (!sdk || !date || !time || !booking.id) return false;
+
+    const slotId = makeSlotDocId(date, time, booking.id);
+    const status = booking.status === 'cancelled' ? 'cancelled' : 'booked';
+    await sdk.setDoc(
+      sdk.doc(sdk.db, COL_SLOTS, slotId),
+      {
+        date,
+        time,
+        status,
+        bookingId: String(booking.id || ''),
+        updatedAt: new Date().toISOString()
+      },
+      { merge: true }
+    );
+    return true;
+  }
+
   async function upsertSlotMirror(booking) {
     if (!enabled() || !booking) return false;
-    const date = normalizeDateStr(booking.date);
-    const time = normalizeTimeStr(booking.time);
-    if (!date || !time) return false;
-
     return enqueueWrite(async () => {
       try {
         const sdk = await ensureSdk();
         if (!sdk) return false;
-        const slotId = makeSlotDocId(date, time, booking.id);
-        const status = booking.status === 'cancelled' ? 'cancelled' : 'booked';
-        await sdk.setDoc(
-          sdk.doc(sdk.db, COL_SLOTS, slotId),
-          {
-            date,
-            time,
-            status,
-            bookingId: String(booking.id || ''),
-            updatedAt: new Date().toISOString()
-          },
-          { merge: true }
-        );
+        const ok = await writeSlotMirrorDirect(sdk, booking);
         setError(null);
-        return true;
+        return ok;
       } catch (err) {
         setError(err);
         console.error('[App.cloud.upsertSlotMirror]', err);
@@ -398,7 +404,7 @@ App.cloud = (() => {
         const sdk = await ensureSdk();
         if (!sdk) return false;
         await sdk.setDoc(sdk.doc(sdk.db, COL_BOOKINGS, clean.id), clean, { merge: true });
-        await upsertSlotMirror(clean);
+        await writeSlotMirrorDirect(sdk, clean);
         setError(null);
         return true;
       } catch (err) {
