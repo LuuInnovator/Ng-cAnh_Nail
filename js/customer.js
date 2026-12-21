@@ -284,6 +284,10 @@ App.customer = {
     } else {
       lines.push('Mẫu nail: Gửi sau qua Zalo.');
     }
+    const trackUrl = App.cloud && App.cloud.getTrackingUrl ? App.cloud.getTrackingUrl(b.id) : '';
+    if (trackUrl && !b._dirty) {
+      lines.push(`Link xem báo giá & chốt lịch: ${trackUrl}`);
+    }
     return lines.join('\n');
   },
 
@@ -304,9 +308,17 @@ App.customer = {
       rows.push(['Trạng thái', 'Chưa đồng bộ mạng — vui lòng gửi tin Zalo cho tiệm để giữ lịch']);
     }
 
-    document.getElementById('confirmSummary').innerHTML = rows
+    const summaryEl = document.getElementById('confirmSummary');
+    let html = rows
       .map(([k, v]) => `<li><span>${App.utils.escapeHtml(k)}</span><span>${App.utils.escapeHtml(v)}</span></li>`)
       .join('');
+
+    const trackUrl = App.cloud && App.cloud.getTrackingUrl ? App.cloud.getTrackingUrl(b.id) : '';
+    if (trackUrl && !b._dirty) {
+      html += `<li><span>Theo dõi đơn</span><span><a href="${App.utils.escapeHtml(trackUrl)}" target="_blank" rel="noopener">Xem báo giá &amp; trạng thái</a></span></li>`;
+    }
+
+    summaryEl.innerHTML = html;
 
     document.getElementById('confirmThumbs').innerHTML = b.images
       .map((src, i) => `<div class="thumb-item"><img src="${src}" alt="Mẫu ${i + 1}" data-zoom-src="${src}" /></div>`)

@@ -4,7 +4,8 @@ App.cloud = (() => {
   const SDK_VERSION = '10.14.1';
   const COL_BOOKINGS = 'bookings';
   const COL_SLOTS = 'slots';
-  const MAX_IMAGE_CHARS = 160000; // Giới hạn an toàn (4 ảnh ~640KB < 1MiB của Firestore)
+  const COL_PUBLIC_ORDERS = 'public_orders';
+  const MAX_IMAGE_CHARS = 160000;
 
   let _sdkPromise = null;
   let _sdk = null;
@@ -13,7 +14,7 @@ App.cloud = (() => {
   let _writeQueue = Promise.resolve();
   let _lastError = null;
   const _authListeners = new Set();
-  const _knownSlotIds = new Map(); // Lưu slotId cũ theo bookingId để tự hủy khi Admin đổi ngày/giờ
+  const _knownSlotIds = new Map();
 
   function getConfig() {
     const cfg = window.FIREBASE_CONFIG;
@@ -94,6 +95,27 @@ App.cloud = (() => {
       createdAt: String(booking.createdAt || nowIso),
       updatedAt: String(booking.updatedAt || nowIso)
     };
+  }
+
+  // Dữ liệu công khai cho link theo dõi (KHÔNG chứa SĐT hay thông tin nhạy cảm)
+  function buildPublicOrderPayload(clean) {
+    return {
+      id: clean.id,
+      code: clean.code,
+      name: clean.name,
+      date: clean.date,
+      time: clean.time,
+      status: clean.status,
+      samplePending: clean.samplePending,
+      quote: clean.quote || null,
+      createdAt: clean.createdAt,
+      updatedAt: clean.updatedAt
+    };
+  }
+
+  function getTrackingUrl(bookingId) {
+    const base = window.location.href.split('?')[0].split('#')[0];
+    return `${base}?don=${encodeURIComponent(String(bookingId || ''))}`;
   }
 
   function enqueueWrite(task) {
@@ -294,7 +316,7 @@ App.cloud = (() => {
     } catch (err) {
       setError(err);
       console.error('[App.cloud.pullPublicSlotsByDate]', err);
-      return null; // Trả null để caller không ghi đè dữ liệu cũ thành mảng rỗng
+      return null;
     }
   }
 
@@ -321,6 +343,50 @@ App.cloud = (() => {
           (err) => {
             setError(err);
             console.error('[App.cloud.subscribePublicSlotsByDate]', err);
+            if (typeof onError === 'function') onError(err);
+          }
+        );
+      })
+      .catch((err) => {
+        setError(err);
+        if (typeof onError === 'function') onError(err);
+      });
+
+    return () => {
+      cancelled = true;
+      try { unsub(); } catch (_) {}
+    };
+  }
+
+  function subscribePublicOrder(orderId, onChange, onError) {
+    const id = String(orderId || '').trim();
+    if (!enabled() || !id || typeof onChange !== 'function') return () => {};
+    let unsub = () => {};
+    let cancelled = false;
+
+    ensureSdk()
+      .then((sdk) => {
+        if (!sdk || cancelled) return;
+        unsub = sdk.onSnapshot(
+          sdk.doc(sdk.db, COL_PUBLIC_ORDERS, id),
+          (snap) => {
+            if (cancelled) return;
+            setError(null);
+            if (!snap.exists()) {
+              onChange(null);
+              return;
+            }
+            const data = snap.data() || {};
+            onChange({
+              ...data,
+              id: String(data.id || snap.id),
+              date: normalizeDateStr(data.date),
+              time: normalizeTimeStr(data.time)
+            });
+          },
+          (err) => {
+            setError(err);
+            console.error('[App.cloud.subscribePublicOrder]', err);
             if (typeof onError === 'function') onError(err);
           }
         );
@@ -403,7 +469,7 @@ App.cloud = (() => {
     };
   }
 
-  // Ghi nguyên tử bookings + slots bằng writeBatch (cùng thành công hoặc cùng hủy)
+  // Ghi nguyên tử bookings + slots + public_orders
   async function upsertBooking(booking) {
     if (!enabled()) return false;
     const clean = sanitizeBooking(booking);
@@ -418,12 +484,16 @@ App.cloud = (() => {
         const nowIso = new Date().toISOString();
 
         batch.set(sdk.doc(sdk.db, COL_BOOKINGS, clean.id), clean, { merge: true });
+        batch.set(
+          sdk.doc(sdk.db, COL_PUBLIC_ORDERS, clean.id),
+          buildPublicOrderPayload(clean),
+          { merge: true }
+        );
 
         if (clean.date && clean.time) {
           const newSlotId = makeSlotDocId(clean.date, clean.time, clean.id);
           const oldSlotId = _knownSlotIds.get(clean.id);
 
-          // Nếu Admin đổi ngày/giờ đơn, tự hủy slot cũ để không để lại lịch ảo
           if (oldSlotId && oldSlotId !== newSlotId && sdk.auth && sdk.auth.currentUser) {
             batch.set(
               sdk.doc(sdk.db, COL_SLOTS, oldSlotId),
@@ -481,6 +551,7 @@ App.cloud = (() => {
         const nowIso = new Date().toISOString();
 
         batch.delete(sdk.doc(sdk.db, COL_BOOKINGS, cleanId));
+        batch.delete(sdk.doc(sdk.db, COL_PUBLIC_ORDERS, cleanId));
 
         if (targetSlotId) {
           batch.set(
@@ -518,6 +589,7 @@ App.cloud = (() => {
   return {
     enabled,
     getLastError,
+    getTrackingUrl,
     ensureSdk,
     waitForAuthReady,
     onAuthChange,
@@ -527,6 +599,7 @@ App.cloud = (() => {
     upsertSlotMirror,
     pullPublicSlotsByDate,
     subscribePublicSlotsByDate,
+    subscribePublicOrder,
     pullBookings,
     subscribeBookings,
     upsertBooking,
