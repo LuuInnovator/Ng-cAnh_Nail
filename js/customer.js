@@ -1,6 +1,7 @@
 App.customer = {
   _slotsUnsub: null,
   _slotsDate: '',
+  _submitting: false,
 
   applyBranding() {
     const s = App.state.settings || App.DEFAULT_SETTINGS;
@@ -354,6 +355,8 @@ App.customer = {
 
     document.getElementById('bookingForm').addEventListener('submit', async (e) => {
       e.preventDefault();
+      if (this._submitting) return;
+
       const name = document.getElementById('custName').value.trim();
       const phone = document.getElementById('custPhone').value.trim();
       const date = document.getElementById('custDate').value;
@@ -364,38 +367,54 @@ App.customer = {
       if (!name || !phone) return App.utils.showToast('Nhập họ tên và SĐT');
       if (!date) return App.utils.showToast('Chọn ngày hẹn');
 
-      const nowIso = new Date().toISOString();
-      const imgs = App.state.customerImages.slice();
-      const booking = {
-        id: 'bk_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
-        code: App.utils.genBookingCode(date),
-        name,
-        phone,
-        date,
-        time,
-        note,
-        images: imgs,
-        samplePending: imgs.length === 0,
-        status: 'waiting',
-        quote: null,
-        createdAt: nowIso,
-        updatedAt: nowIso,
-        _dirty: true
-      };
+      const submitBtn = e.target.querySelector('button[type="submit"]');
+      const originalText = submitBtn ? submitBtn.textContent : 'Đặt lịch giữ chỗ';
+      this._submitting = true;
+      if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.textContent = 'Đang gửi lịch...';
+      }
 
-      App.state.bookings.unshift(booking);
-      if (!App.storage.saveJSON(App.KEYS.bookings, App.state.bookings)) {
-        App.state.bookings.shift();
-        return;
+      try {
+        const nowIso = new Date().toISOString();
+        const imgs = App.state.customerImages.slice();
+        const booking = {
+          id: 'bk_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+          code: App.utils.genBookingCode(date),
+          name,
+          phone,
+          date,
+          time,
+          note,
+          images: imgs,
+          samplePending: imgs.length === 0,
+          status: 'waiting',
+          quote: null,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          _dirty: true
+        };
+
+        App.state.bookings.unshift(booking);
+        if (!App.storage.saveJSON(App.KEYS.bookings, App.state.bookings)) {
+          App.state.bookings.shift();
+          return;
+        }
+        if (App.cloud && App.cloud.enabled()) {
+          const ok = await App.cloud.upsertBooking(booking).catch(() => false);
+          booking._dirty = !ok;
+          App.storage.saveJSON(App.KEYS.bookings, App.state.bookings);
+        }
+        this.renderTimeSlots();
+        this.showConfirmation(booking);
+        App.utils.showToast('Đặt lịch thành công');
+      } finally {
+        this._submitting = false;
+        if (submitBtn) {
+          submitBtn.disabled = false;
+          submitBtn.textContent = originalText;
+        }
       }
-      if (App.cloud && App.cloud.enabled()) {
-        const ok = await App.cloud.upsertBooking(booking).catch(() => false);
-        booking._dirty = !ok;
-        App.storage.saveJSON(App.KEYS.bookings, App.state.bookings);
-      }
-      this.renderTimeSlots();
-      this.showConfirmation(booking);
-      App.utils.showToast('Đặt lịch thành công');
     });
 
     document.getElementById('btnCopyCustomerZalo').addEventListener('click', () => {
