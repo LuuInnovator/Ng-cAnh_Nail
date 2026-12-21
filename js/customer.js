@@ -4,6 +4,30 @@ App.customer = {
   _submitting: false,
   _slotsLoadError: false,
 
+  getDefaultDeposit() {
+    const s = App.state.settings || App.DEFAULT_SETTINGS || {};
+    const val = Number(s.defaultDeposit ?? s.depositAmount ?? 50000);
+    return Number.isFinite(val) && val >= 0 ? Math.round(val) : 50000;
+  },
+
+  getDepositAmount(b) {
+    if (b && b.quote && b.quote.deposit !== undefined && b.quote.deposit !== null && b.quote.deposit !== '') {
+      const qd = Number(b.quote.deposit);
+      if (Number.isFinite(qd) && qd >= 0) return Math.round(qd);
+    }
+    if (b && b.deposit !== undefined && b.deposit !== null && b.deposit !== '') {
+      const bd = Number(b.deposit);
+      if (Number.isFinite(bd) && bd >= 0) return Math.round(bd);
+    }
+    return this.getDefaultDeposit();
+  },
+
+  formatMoney(n) {
+    const num = Number(n);
+    if (!Number.isFinite(num)) return '';
+    return num.toLocaleString('vi-VN') + 'đ';
+  },
+
   applyBranding() {
     const s = App.state.settings || App.DEFAULT_SETTINGS;
     const phoneClean = App.utils.cleanPhoneForLink(s.phone);
@@ -115,7 +139,6 @@ App.customer = {
     this._slotsDate = dateStr;
     this._slotsLoadError = false;
 
-    // Chỉ dùng 1 nguồn onSnapshot để tránh race condition ghi đè dữ liệu cũ
     if (App.cloud.subscribePublicSlotsByDate) {
       this._slotsUnsub = App.cloud.subscribePublicSlotsByDate(
         dateStr,
@@ -271,6 +294,7 @@ App.customer = {
   },
 
   buildZaloMessage(b) {
+    const deposit = this.getDepositAmount(b);
     const lines = [
       `Đặt lịch giữ chỗ ${App.state.settings.shopName}:`,
       `Mã: ${b.code}`,
@@ -284,11 +308,42 @@ App.customer = {
     } else {
       lines.push('Mẫu nail: Gửi sau qua Zalo.');
     }
+    if (deposit > 0) {
+      lines.push(`Tiền cọc giữ chỗ: ${this.formatMoney(deposit)} (Nội dung CK: ${b.code}).`);
+      lines.push('Lưu ý: Không đến đúng hẹn sẽ bị hủy lịch và không được hoàn tiền cọc.');
+    }
     const trackUrl = App.cloud && App.cloud.getTrackingUrl ? App.cloud.getTrackingUrl(b.id) : '';
     if (trackUrl && !b._dirty) {
       lines.push(`Link xem báo giá & chốt lịch: ${trackUrl}`);
     }
     return lines.join('\n');
+  },
+
+  showDepositWarningBox(b) {
+    const confirmCard = document.getElementById('bookingConfirmCard');
+    if (!confirmCard) return;
+
+    const oldBox = document.getElementById('confirmDepositWarningBox');
+    if (oldBox) oldBox.remove();
+
+    const deposit = this.getDepositAmount(b);
+    if (deposit <= 0) return;
+
+    const box = document.createElement('div');
+    box.id = 'confirmDepositWarningBox';
+    box.style.cssText = 'margin:14px 0;padding:12px 14px;border-radius:12px;background:#fff1f0;border:1px solid #ffa39e;color:#820014;font-size:13.5px;line-height:1.5;';
+    box.innerHTML = `
+      <div style="font-weight:700;margin-bottom:4px;">⚠️ Lưu ý tiền cọc giữ lịch: ${App.utils.escapeHtml(this.formatMoney(deposit))}</div>
+      <div>Nội dung chuyển khoản: <strong>${App.utils.escapeHtml(b.code)}</strong></div>
+      <div style="margin-top:4px;">Tiền cọc được trừ thẳng vào hóa đơn khi làm. <strong>Nếu khách không đến đúng hẹn, lịch sẽ bị hủy và không được hoàn lại tiền cọc.</strong></div>
+    `;
+
+    const summaryEl = document.getElementById('confirmSummary');
+    if (summaryEl && summaryEl.parentNode) {
+      summaryEl.parentNode.insertBefore(box, summaryEl.nextSibling);
+    } else {
+      confirmCard.appendChild(box);
+    }
   },
 
   showConfirmation(b) {
@@ -297,12 +352,14 @@ App.customer = {
     document.getElementById('bookingConfirmCard').classList.remove('hidden');
     document.getElementById('confirmCode').textContent = b.code;
 
+    const deposit = this.getDepositAmount(b);
     const rows = [
       ['Khách hàng', b.name],
       ['SĐT / Zalo', b.phone],
       ['Lịch hẹn', `${b.time} • ${App.utils.formatDateVN(b.date)}`],
       ['Ảnh mẫu', b.images.length ? `${b.images.length} ảnh` : 'Gửi sau qua Zalo']
     ];
+    if (deposit > 0) rows.push(['Tiền cọc giữ chỗ', this.formatMoney(deposit)]);
     if (b.note) rows.push(['Ghi chú', b.note]);
     if (b._dirty) {
       rows.push(['Trạng thái', 'Chưa đồng bộ mạng — vui lòng gửi tin Zalo cho tiệm để giữ lịch']);
@@ -319,6 +376,7 @@ App.customer = {
     }
 
     summaryEl.innerHTML = html;
+    this.showDepositWarningBox(b);
 
     document.getElementById('confirmThumbs').innerHTML = b.images
       .map((src, i) => `<div class="thumb-item"><img src="${src}" alt="Mẫu ${i + 1}" data-zoom-src="${src}" /></div>`)
@@ -439,6 +497,7 @@ App.customer = {
       try {
         const nowIso = new Date().toISOString();
         const imgs = App.state.customerImages.slice();
+        const defaultDeposit = this.getDefaultDeposit();
         const booking = {
           id: 'bk_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
           code: App.utils.genBookingCode(date),
@@ -450,6 +509,7 @@ App.customer = {
           images: imgs,
           samplePending: imgs.length === 0,
           status: 'waiting',
+          deposit: defaultDeposit,
           quote: null,
           createdAt: nowIso,
           updatedAt: nowIso,

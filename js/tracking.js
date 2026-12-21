@@ -36,6 +36,36 @@ App.tracking = (() => {
     return (params.get('don') || '').trim();
   }
 
+  function resolveDeposit(order) {
+    if (order && order.quote && order.quote.deposit !== undefined && order.quote.deposit !== null && order.quote.deposit !== '') {
+      const qd = Number(order.quote.deposit);
+      if (Number.isFinite(qd) && qd >= 0) return Math.round(qd);
+    }
+    if (order && order.deposit !== undefined && order.deposit !== null && order.deposit !== '') {
+      const bd = Number(order.deposit);
+      if (Number.isFinite(bd) && bd >= 0) return Math.round(bd);
+    }
+    const def = App.state && App.state.settings ? Number(App.state.settings.defaultDeposit ?? 50000) : 50000;
+    return Number.isFinite(def) && def >= 0 ? Math.round(def) : 50000;
+  }
+
+  function renderDepositWarning(order, depositAmount) {
+    if (!depositAmount || depositAmount <= 0) return '';
+    if (order.status === 'done' || order.status === 'cancelled') return '';
+
+    const paid = order.status === 'deposited' || order.status === 'confirmed';
+    const title = paid
+      ? `Tiền cọc đã ghi nhận: ${money(depositAmount)}`
+      : `Tiền cọc giữ lịch: ${money(depositAmount)} (Nội dung CK: ${order.code || order.id})`;
+
+    return `
+      <div style="margin-top:12px;padding:12px 14px;border-radius:12px;background:#fff1f0;border:1px solid #ffa39e;color:#820014;font-size:13.5px;line-height:1.5;">
+        <div style="font-weight:700;margin-bottom:4px;">⚠️ ${escapeHtml(title)}</div>
+        <div>Tiền cọc được trừ thẳng vào hóa đơn khi làm. <strong>Nếu khách không đến đúng hẹn, lịch sẽ bị hủy và không được hoàn lại tiền cọc.</strong></div>
+      </div>
+    `;
+  }
+
   function renderQuoteBlock(quote) {
     if (!quote || typeof quote !== 'object') {
       return `<div style="margin-top:12px;padding:12px;border-radius:12px;background:#faf4f0;color:#7a635c;font-size:14px;">Tiệm đang xem mẫu và sẽ cập nhật báo giá trực tiếp tại đây.</div>`;
@@ -102,6 +132,8 @@ App.tracking = (() => {
     }
 
     const st = STATUS_MAP[order.status] || { label: order.status || 'Đang xử lý', bg: '#f3ece8', color: '#5f3f36' };
+    const depositAmount = resolveDeposit(order);
+
     el.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:12px;">
         <div style="font-size:13px;color:#8a726a;">${escapeHtml(shopName)}</div>
@@ -113,6 +145,7 @@ App.tracking = (() => {
         Lịch hẹn: <strong>${escapeHtml(order.time)} • ${escapeHtml(formatDate(order.date))}</strong>
       </div>
       ${renderQuoteBlock(order.quote)}
+      ${renderDepositWarning(order, depositAmount)}
       <div style="margin-top:16px;display:flex;gap:10px;flex-wrap:wrap;">
         <a href="${escapeHtml(backUrl)}" style="flex:1;text-align:center;padding:10px 14px;border-radius:12px;background:#a66c5f;color:#fff;text-decoration:none;font-weight:600;">Đặt lịch mới</a>
       </div>

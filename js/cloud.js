@@ -54,6 +54,13 @@ App.cloud = (() => {
     return `${String(h).padStart(2, '0')}:${min}`;
   }
 
+  function normalizeDeposit(val) {
+    if (val === null || val === undefined || val === '') return null;
+    const n = Number(val);
+    if (!Number.isFinite(n) || n < 0) return null;
+    return Math.round(n);
+  }
+
   function makeSlotDocId(dateStr, timeStr, bookingId) {
     const cleanDate = normalizeDateStr(dateStr).replace(/[^0-9-]/g, '');
     const cleanTime = normalizeTimeStr(timeStr).replace(/[^0-9:]/g, '');
@@ -76,6 +83,12 @@ App.cloud = (() => {
     const date = normalizeDateStr(booking.date);
     const time = normalizeTimeStr(booking.time);
     const nowIso = new Date().toISOString();
+    const quote = booking.quote && typeof booking.quote === 'object' ? booking.quote : null;
+    const deposit = normalizeDeposit(
+      booking.deposit !== undefined && booking.deposit !== null && booking.deposit !== ''
+        ? booking.deposit
+        : (quote && quote.deposit !== undefined ? quote.deposit : null)
+    );
 
     return {
       id: String(booking.id),
@@ -91,7 +104,8 @@ App.cloud = (() => {
       sampleUpdatedAt: booking.sampleUpdatedAt ? String(booking.sampleUpdatedAt) : '',
       sampleChangeCount: Number(booking.sampleChangeCount) || 0,
       status: String(booking.status || 'waiting'),
-      quote: booking.quote && typeof booking.quote === 'object' ? booking.quote : null,
+      deposit,
+      quote,
       createdAt: String(booking.createdAt || nowIso),
       updatedAt: String(booking.updatedAt || nowIso)
     };
@@ -107,6 +121,7 @@ App.cloud = (() => {
       time: clean.time,
       status: clean.status,
       samplePending: clean.samplePending,
+      deposit: clean.deposit,
       quote: clean.quote || null,
       createdAt: clean.createdAt,
       updatedAt: clean.updatedAt
