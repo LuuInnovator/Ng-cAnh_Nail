@@ -1,13 +1,103 @@
 App.admin = {
   calendarDate: '',
+  _cloudUnsub: null,
+  _syncInFlight: false,
+  _defaultAdminEmail: 'admin@ngocanhlenail.local',
+
+  _getBookingTs(b) {
+    const raw = (b && (b.updatedAt || b.createdAt)) || '';
+    const t = Date.parse(raw);
+    return Number.isFinite(t) ? t : 0;
+  },
+
+  _mergeBookings(localList, remoteList) {
+    const map = new Map();
+    const put = (item) => {
+      if (!item || !item.id) return;
+      const id = String(item.id);
+      const prev = map.get(id);
+      if (!prev) {
+        map.set(id, item);
+        return;
+      }
+      const prevTs = this._getBookingTs(prev);
+      const nextTs = this._getBookingTs(item);
+      if (nextTs > prevTs) {
+        map.set(id, Object.assign({}, prev, item));
+      } else if (nextTs === prevTs) {
+        const mergedImgs = (Array.isArray(item.images) && item.images.length) ? item.images : (prev.images || []);
+        map.set(id, Object.assign({}, prev, item, { images: mergedImgs }));
+      }
+    };
+
+    (Array.isArray(remoteList) ? remoteList : []).forEach(put);
+    (Array.isArray(localList) ? localList : []).forEach(put);
+
+    return Array.from(map.values()).sort((a, b) =>
+      String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
+    );
+  },
+
+  async syncFromCloud(forceRender = true) {
+    if (!window.App || !App.cloud || !App.cloud.enabled()) return false;
+    if (this._syncInFlight) return false;
+    this._syncInFlight = true;
+    try {
+      const user = await App.cloud.waitForAuthReady();
+      if (!user) return false;
+
+      const remote = await App.cloud.pullBookings();
+      if (!Array.isArray(remote)) return false;
+
+      const merged = this._mergeBookings(App.state.bookings, remote);
+      App.state.bookings = merged;
+      App.storage.saveJSON(App.KEYS.bookings, merged);
+
+      if (forceRender) {
+        if (App.state.activeAdminTab === 'orders') this.renderOrders();
+        if (App.state.activeAdminTab === 'calendar') this.renderCalendar();
+        if (App.state.activeAdminTab === 'pricing' && App.pricing) {
+          App.pricing.populateOrderSelect();
+          if (App.state.quoteOrderId) App.pricing.renderCustomerMeta();
+        }
+        if (App.customer && typeof App.customer.renderTimeSlots === 'function') {
+          App.customer.renderTimeSlots();
+        }
+      }
+      return true;
+    } finally {
+      this._syncInFlight = false;
+    }
+  },
+
+  _bindCloudAuthListener() {
+    if (this._cloudUnsub || !window.App || !App.cloud || !App.cloud.onAuthChange) return;
+    this._cloudUnsub = App.cloud.onAuthChange((user) => {
+      if (user) {
+        App.state.isAdminUnlocked = true;
+        this.syncFromCloud(true).catch(() => {});
+      }
+    });
+  },
+
+  async _pushBookingCloud(booking) {
+    if (!booking || !window.App || !App.cloud || !App.cloud.enabled()) return;
+    try {
+      await App.cloud.upsertBooking(booking);
+    } catch (err) {
+      console.error('[App.admin._pushBookingCloud]', err);
+    }
+  },
 
   showView(tab = 'orders') {
     App.state.isAdminUnlocked = true;
+    this._bindCloudAuthListener();
     document.getElementById('customerView').classList.add('hidden');
     document.getElementById('adminView').classList.remove('hidden');
     document.getElementById('app').classList.add('admin-wide');
     this.switchTab(tab);
     window.scrollTo({ top: 0, behavior: 'smooth' });
+    this.syncFromCloud(true).catch(() => {});
   },
 
   hideView() {
@@ -30,8 +120,14 @@ App.admin = {
     document.getElementById('tabSettings').classList.toggle('hidden', tab !== 'settings');
     document.getElementById('mobileQuoteBar').classList.toggle('visible', tab === 'pricing');
 
-    if (tab === 'orders') this.renderOrders();
-    if (tab === 'calendar') this.renderCalendar();
+    if (tab === 'orders') {
+      this.renderOrders();
+      this.syncFromCloud(true).catch(() => {});
+    }
+    if (tab === 'calendar') {
+      this.renderCalendar();
+      this.syncFromCloud(true).catch(() => {});
+    }
     if (tab === 'pricing') {
       App.pricing.populateOrderSelect();
       App.pricing.renderQuickPresets();
@@ -312,8 +408,15 @@ App.admin = {
     `;
   },
 
-  openPinModal() {
-    if (App.state.isAdminUnlocked) {
+  async openPinModal() {
+    this._bindCloudAuthListener();
+    if (window.App && App.cloud && App.cloud.enabled()) {
+      const user = await App.cloud.waitForAuthReady().catch(() => null);
+      if (user) {
+        this.showView('orders');
+        return;
+      }
+    } else if (App.state.isAdminUnlocked) {
       this.showView('orders');
       return;
     }
@@ -328,7 +431,11 @@ App.admin = {
   },
 
   bindEvents() {
-    document.getElementById('btnOpenAdminModal').addEventListener('click', () => this.openPinModal());
+    this._bindCloudAuthListener();
+
+    document.getElementById('btnOpenAdminModal').addEventListener('click', () => {
+      this.openPinModal().catch(() => {});
+    });
 
     document.getElementById('btnClosePinModal').addEventListener('click', () => {
       document.getElementById('pinModal').classList.remove('open');
@@ -338,21 +445,47 @@ App.admin = {
       if (e.target.id === 'pinModal') e.currentTarget.classList.remove('open');
     });
 
-    document.getElementById('pinForm').addEventListener('submit', (e) => {
+    document.getElementById('pinForm').addEventListener('submit', async (e) => {
       e.preventDefault();
-      const inputPin = document.getElementById('pinInput').value.trim();
+      const rawInput = document.getElementById('pinInput').value.trim();
+      const errEl = document.getElementById('pinError');
       const expectedPin = String((App.state.settings && App.state.settings.pin) || '11012003');
-      if (inputPin === expectedPin) {
+
+      if (window.App && App.cloud && App.cloud.enabled()) {
+        let email = this._defaultAdminEmail;
+        let password = rawInput;
+        if (rawInput.includes('|')) {
+          const parts = rawInput.split('|');
+          email = parts[0].trim();
+          password = parts.slice(1).join('|').trim();
+        }
+        const ok = await App.cloud.signInAdmin(email, password);
+        if (ok) {
+          document.getElementById('pinModal').classList.remove('open');
+          this.showView('orders');
+          App.utils.showToast('Đã đăng nhập quản lý');
+          return;
+        }
+        if (errEl) {
+          errEl.textContent = 'Sai tài khoản/mật khẩu Firebase Auth — thử lại';
+        }
+        return;
+      }
+
+      if (rawInput === expectedPin) {
         document.getElementById('pinModal').classList.remove('open');
         this.showView('orders');
-      } else {
-        document.getElementById('pinError').textContent = 'Sai mã PIN — vui lòng thử lại';
+      } else if (errEl) {
+        errEl.textContent = 'Sai mã PIN — vui lòng thử lại';
       }
     });
 
     document.getElementById('btnBackToCustomer').addEventListener('click', () => this.hideView());
-    document.getElementById('btnLockAdmin').addEventListener('click', () => {
+    document.getElementById('btnLockAdmin').addEventListener('click', async () => {
       App.state.isAdminUnlocked = false;
+      if (window.App && App.cloud && App.cloud.signOutAdmin) {
+        await App.cloud.signOutAdmin().catch(() => {});
+      }
       this.hideView();
     });
 
@@ -401,7 +534,7 @@ App.admin = {
 
     document.getElementById('orderSearch').addEventListener('input', () => this.renderOrders());
 
-    document.getElementById('ordersList').addEventListener('click', (e) => {
+    document.getElementById('ordersList').addEventListener('click', async (e) => {
       const btn = e.target.closest('[data-action]');
       if (!btn || btn.tagName === 'SELECT') return;
       const action = btn.dataset.action;
@@ -412,6 +545,9 @@ App.admin = {
       if (action === 'remove-img') {
         e.stopPropagation();
         if (App.storage.removeBookingImage(App.state.bookings[idx], Number(btn.dataset.imgIdx))) {
+          App.state.bookings[idx].updatedAt = new Date().toISOString();
+          App.storage.saveJSON(App.KEYS.bookings, App.state.bookings);
+          await this._pushBookingCloud(App.state.bookings[idx]);
           this.renderOrders();
           if (App.state.quoteOrderId === id) App.pricing.renderCustomerMeta();
         }
@@ -430,9 +566,13 @@ App.admin = {
           );
         }
       } else if (action === 'delete') {
-        if (!confirm(`Xóa đơn của ${App.state.bookings[idx].name}?`)) return;
+        const target = App.state.bookings[idx];
+        if (!confirm(`Xóa đơn của ${target.name}?`)) return;
         App.state.bookings.splice(idx, 1);
         App.storage.saveJSON(App.KEYS.bookings, App.state.bookings);
+        if (window.App && App.cloud && App.cloud.deleteBooking) {
+          await App.cloud.deleteBooking(id, { date: target.date, time: target.time }).catch(() => {});
+        }
         if (App.state.quoteOrderId === id) App.state.quoteOrderId = '';
         this.renderOrders();
         this.renderCalendar();
@@ -444,7 +584,9 @@ App.admin = {
         const b = App.state.bookings.find((x) => x.id === e.target.dataset.id);
         if (!b) return;
         b.status = e.target.value;
+        b.updatedAt = new Date().toISOString();
         App.storage.saveJSON(App.KEYS.bookings, App.state.bookings);
+        await this._pushBookingCloud(b);
         this.renderOrders();
         this.renderCalendar();
         return;
@@ -456,6 +598,9 @@ App.admin = {
       const snapshot = Array.prototype.slice.call(e.target.files || []);
       try {
         if (b && await App.storage.updateBookingImages(b, uploadMode, snapshot)) {
+          b.updatedAt = new Date().toISOString();
+          App.storage.saveJSON(App.KEYS.bookings, App.state.bookings);
+          await this._pushBookingCloud(b);
           this.renderOrders();
           if (App.state.quoteOrderId === b.id) App.pricing.renderCustomerMeta();
         }
@@ -518,6 +663,7 @@ App.admin = {
           }
         : null;
 
+      const nowIso = new Date().toISOString();
       const booking = {
         id: 'bk_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
         code: App.utils.genBookingCode(date),
@@ -530,10 +676,12 @@ App.admin = {
         samplePending: imgs.length === 0,
         status: deposit > 0 ? 'deposited' : 'waiting',
         quote: initialQuote,
-        createdAt: new Date().toISOString()
+        createdAt: nowIso,
+        updatedAt: nowIso
       };
       App.state.bookings.unshift(booking);
       if (App.storage.saveJSON(App.KEYS.bookings, App.state.bookings)) {
+        await this._pushBookingCloud(booking);
         document.getElementById('newOrderForm').reset();
         document.getElementById('newOrderModal').classList.remove('open');
         App.state.quoteOrderId = booking.id;
@@ -614,7 +762,7 @@ App.admin = {
       const file = e.target.files && e.target.files[0];
       if (!file) return;
       const reader = new FileReader();
-      reader.onload = () => {
+      reader.onload = async () => {
         try {
           const parsed = JSON.parse(String(reader.result));
           if (parsed.settings && typeof parsed.settings === 'object') {
@@ -622,8 +770,13 @@ App.admin = {
             App.storage.saveJSON(App.KEYS.settings, App.state.settings);
           }
           if (Array.isArray(parsed.bookings)) {
-            App.state.bookings = parsed.bookings;
+            App.state.bookings = this._mergeBookings(App.state.bookings, parsed.bookings);
             App.storage.saveJSON(App.KEYS.bookings, App.state.bookings);
+            if (window.App && App.cloud && App.cloud.enabled() && App.cloud.isAdminSignedIn && App.cloud.isAdminSignedIn()) {
+              for (const b of App.state.bookings) {
+                await this._pushBookingCloud(b);
+              }
+            }
           }
           if (Array.isArray(parsed.presets)) {
             App.state.presets = parsed.presets;
